@@ -323,6 +323,19 @@ enum FarmingPatch
 		return name().contains("ALLOTMENT");
 	}
 
+	FarmingActivityType activityType()
+	{
+		if (name().endsWith("_HERB"))
+		{
+			return FarmingActivityType.HERBS;
+		}
+		if (name().endsWith("_HOPS"))
+		{
+			return FarmingActivityType.HOPS;
+		}
+		return isAllotment() ? FarmingActivityType.ALLOTMENTS : null;
+	}
+
 	private static long farmerPatchKey(int farmerId, int patchNumber)
 	{
 		return (((long) farmerId) << 32) | (patchNumber & 0xFFFFFFFFL);

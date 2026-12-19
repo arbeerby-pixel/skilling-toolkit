@@ -6,10 +6,13 @@ import java.awt.Dimension;
 import java.awt.Font;
 import java.awt.FontMetrics;
 import java.awt.Graphics2D;
+import java.awt.Polygon;
+import java.awt.Rectangle;
 import java.awt.RenderingHints;
 import java.awt.Stroke;
 import java.awt.geom.RoundRectangle2D;
 import java.awt.image.BufferedImage;
+import java.util.ArrayList;
 import java.util.EnumMap;
 import java.util.HashSet;
 import java.util.List;
@@ -87,13 +90,9 @@ class SkillingToolkitOverlay extends Overlay
 	@Override
 	public Dimension render(Graphics2D graphics)
 	{
-		if (!config.showCompostIndicator()
-			&& !config.showCropProtectionIndicator()
-			&& !config.showBirdhouseSeedIndicator()
-			&& !config.showPatchTimers()
-			&& !config.showImplingScanner())
+		if (!plugin.getResourceMarkers().isEmpty())
 		{
-			return null;
+			renderResources(graphics);
 		}
 
 		if (config.showPatchTimers())
@@ -146,6 +145,23 @@ class SkillingToolkitOverlay extends Overlay
 			}
 		}
 
+		if (config.showCropWarnings())
+		{
+			for (Map.Entry<WorldPoint, String> entry : plugin.getCropWarnings().entrySet())
+			{
+				LocalPoint point = LocalPoint.fromWorld(client, entry.getKey());
+				if (point != null)
+				{
+					String label = entry.getValue();
+					Point location = Perspective.getCanvasTextLocation(client, graphics, point, label, 120);
+					if (location != null)
+					{
+						renderTimerBox(graphics, location, label, "Dead".equals(label) ? new Color(255, 104, 85) : PATCH_TIMER_COLOR);
+					}
+				}
+			}
+		}
+
 		if (config.showImplingScanner())
 		{
 			renderImplingScanner(graphics);
@@ -161,11 +177,111 @@ class SkillingToolkitOverlay extends Overlay
 			if (marker.getPlane() == candidate.getPlane()
 				&& marker.distanceTo(candidate) <= COMPOST_MARKER_MERGE_DISTANCE)
 			{
+				FarmingPatch first = FarmingPatch.nearestTo(marker, 3);
+				FarmingPatch second = FarmingPatch.nearestTo(candidate, 3);
+				if (first != null && second != null && first != second)
+				{
+					continue;
+				}
 				return true;
 			}
 		}
 
 		return false;
+	}
+
+	private void renderResources(Graphics2D graphics)
+	{
+		boolean icons = config.resourceIcons();
+		Graphics2D layer = (Graphics2D) graphics.create();
+		try
+		{
+			layer.setFont(FontManager.getRunescapeBoldFont());
+			List<Rectangle> drawn = new ArrayList<>();
+			// Reserve timer space first so a neighbouring item badge can't obscure it.
+			for (ResourceHighlights.Marker marker : plugin.getResourceMarkers())
+			{
+				if (marker.label == null)
+				{
+					continue;
+				}
+				Point text = Perspective.getCanvasTextLocation(client, layer, marker.point, marker.label, marker.labelHeight);
+				if (text != null)
+				{
+					Rectangle box = reserveLabel(layer.getFontMetrics(), text, marker.label, drawn);
+					if (box != null)
+					{
+						renderTimerBox(layer, new Point(text.getX(), box.y + layer.getFontMetrics().getAscent()
+							+ PATCH_TIMER_BOX_VERTICAL_PADDING - 1), marker.label, marker.color);
+					}
+				}
+			}
+			for (ResourceHighlights.Marker marker : plugin.getResourceMarkers())
+			{
+				if (marker.label != null && marker.icon == 0)
+				{
+					continue;
+				}
+				Polygon tile = Perspective.getCanvasTileAreaPoly(client, marker.point, marker.width, marker.height, -1, 0);
+				if (tile == null)
+				{
+					continue;
+				}
+				drawHighlight(layer, tile, marker.color);
+				if (marker.icon == 0)
+				{
+					Point text = Perspective.getCanvasTextLocation(client, layer, marker.point, "Moved", 40);
+					if (text != null)
+					{
+						OverlayUtil.renderTextLocation(layer, text, "Moved", marker.color);
+					}
+				}
+				else if (icons && marker.label == null)
+				{
+					Rectangle bounds = tile.getBounds();
+					Rectangle badge = new Rectangle((int) bounds.getCenterX() - 13, bounds.y - 24, 26, 22);
+					if (drawn.stream().noneMatch(badge::intersects))
+					{
+						drawn.add(badge);
+						drawIcon(layer, itemManager.getImage(marker.icon), marker.color, badge);
+					}
+				}
+			}
+		}
+		finally
+		{
+			layer.dispose();
+		}
+	}
+
+	static Rectangle reserveLabel(FontMetrics metrics, Point text, String label, List<Rectangle> drawn)
+	{
+		Rectangle box = timerBounds(metrics, text, label);
+		for (int attempt = 0; attempt < 3; attempt++)
+		{
+			if (drawn.stream().noneMatch(box::intersects))
+			{
+				drawn.add(box);
+				return box;
+			}
+			box.y -= box.height + 2;
+		}
+		return null;
+	}
+
+	static void drawHighlight(Graphics2D graphics, Polygon tile, Color color)
+	{
+		Color fill = new Color(color.getRed(), color.getGreen(), color.getBlue(), 42);
+		OverlayUtil.renderPolygon(graphics, tile, color, fill, new BasicStroke(1.6f));
+	}
+
+	static void drawIcon(Graphics2D graphics, BufferedImage image, Color color, Rectangle badge)
+	{
+		graphics.setColor(new Color(14, 17, 18, 194));
+		graphics.fillRoundRect(badge.x, badge.y, badge.width, badge.height, 6, 6);
+		graphics.setColor(color);
+		graphics.drawRoundRect(badge.x, badge.y, badge.width, badge.height, 6, 6);
+		graphics.drawImage(image, badge.x + 1, badge.y + 1, badge.width - 2, badge.height - 2, null);
 	}
 
 	private void renderPatch(Graphics2D graphics, CompostPatch patch)
@@ -252,28 +368,32 @@ class SkillingToolkitOverlay extends Overlay
 		Point textLocation = Perspective.getCanvasTextLocation(client, graphics, localPoint, text, PATCH_TIMER_Z_OFFSET);
 		if (textLocation != null)
 		{
-			renderTimerBox(graphics, textLocation, text);
+			renderTimerBox(graphics, textLocation, text, PATCH_TIMER_COLOR);
 		}
 		graphics.setFont(previousFont);
 	}
 
-	private void renderTimerBox(Graphics2D graphics, Point textLocation, String text)
+	private static Rectangle timerBounds(FontMetrics metrics, Point textLocation, String text)
 	{
-		FontMetrics metrics = graphics.getFontMetrics();
 		int textWidth = metrics.stringWidth(text);
 		int textHeight = metrics.getAscent();
 		int boxWidth = textWidth + PATCH_TIMER_BOX_HORIZONTAL_PADDING * 2;
 		int boxHeight = textHeight + PATCH_TIMER_BOX_VERTICAL_PADDING * 2;
 		int boxX = textLocation.getX() - PATCH_TIMER_BOX_HORIZONTAL_PADDING;
 		int boxY = textLocation.getY() - metrics.getAscent() - PATCH_TIMER_BOX_VERTICAL_PADDING + 1;
+		return new Rectangle(boxX, boxY, boxWidth, boxHeight);
+	}
 
+	private void renderTimerBox(Graphics2D graphics, Point textLocation, String text, Color color)
+	{
+		Rectangle bounds = timerBounds(graphics.getFontMetrics(), textLocation, text);
 		Object previousAntialiasing = graphics.getRenderingHint(RenderingHints.KEY_ANTIALIASING);
 		graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, RenderingHints.VALUE_ANTIALIAS_ON);
 		RoundRectangle2D box = new RoundRectangle2D.Float(
-			boxX,
-			boxY,
-			boxWidth,
-			boxHeight,
+			bounds.x,
+			bounds.y,
+			bounds.width,
+			bounds.height,
 			PATCH_TIMER_BOX_RADIUS,
 			PATCH_TIMER_BOX_RADIUS
 		);
@@ -283,7 +403,7 @@ class SkillingToolkitOverlay extends Overlay
 		graphics.draw(box);
 		graphics.setRenderingHint(RenderingHints.KEY_ANTIALIASING, previousAntialiasing);
 
-		OverlayUtil.renderTextLocation(graphics, textLocation, text, PATCH_TIMER_COLOR);
+		OverlayUtil.renderTextLocation(graphics, textLocation, text, color);
 	}
 
 	private void renderBirdhouseSeeded(Graphics2D graphics, WorldPoint birdhousePoint)
@@ -318,7 +438,6 @@ class SkillingToolkitOverlay extends Overlay
 
 		for (TrackedImpling impling : implings)
 		{
-			renderImplingMinimap(graphics, impling);
 			renderImpling(graphics, impling);
 		}
 
@@ -386,7 +505,7 @@ class SkillingToolkitOverlay extends Overlay
 		}
 	}
 
-	private void renderImplingMinimap(Graphics2D graphics, TrackedImpling impling)
+	static void renderImplingMinimap(Client client, SkillingToolkitConfig config, Graphics2D graphics, TrackedImpling impling)
 	{
 		Point minimapLocation = null;
 		if (impling.isLive() && impling.getNpc() != null)
@@ -528,7 +647,7 @@ class SkillingToolkitOverlay extends Overlay
 		graphics.drawString(text, x, y);
 	}
 
-	private boolean isImplingPulseVisible()
+	private static boolean isImplingPulseVisible()
 	{
 		return (System.currentTimeMillis() / IMPLING_PULSE_MILLIS) % 2L == 0L;
 	}

@@ -52,6 +52,404 @@ public interface SkillingToolkitConfig extends Config
 	)
 	String updateSection = "updateSection";
 
+	@ConfigSection(
+		name = "Resource highlights",
+		description = "Mark fishing spots, rocks and trees in the game world.",
+		position = 6
+	)
+	String resourceSection = "resourceSection";
+
+	@ConfigItem(
+		keyName = "fishingTarget",
+		name = "Fishing spots",
+		description = "Highlight loaded spots for the selected catch. A spot may offer multiple catches.",
+		section = resourceSection,
+		position = 0
+	)
+	default FishingTarget fishingTarget()
+	{
+		return FishingTarget.OFF;
+	}
+
+	@ConfigItem(
+		keyName = "miningTarget",
+		name = "Mining rocks",
+		description = "Highlight the selected rocks and Motherlode ore veins near your character.",
+		section = resourceSection,
+		position = 1
+	)
+	default MiningTarget miningTarget()
+	{
+		return MiningTarget.OFF;
+	}
+
+	@ConfigItem(
+		keyName = "woodcuttingTarget",
+		name = "Woodcutting trees",
+		description = "Highlight nearby trees that can be chopped.",
+		section = resourceSection,
+		position = 2
+	)
+	default WoodcuttingTarget woodcuttingTarget()
+	{
+		return WoodcuttingTarget.OFF;
+	}
+
+	@ConfigItem(
+		keyName = "nearestResourceOnly",
+		name = "Nearest only",
+		description = "Show one matching target per skill, prioritizing the current fishing spot.",
+		section = resourceSection,
+		position = 3
+	)
+	default boolean nearestResourceOnly()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "resourceIcons",
+		name = "Item icons",
+		description = "Draw a small item icon over each highlighted resource.",
+		section = resourceSection,
+		position = 4
+	)
+	default boolean resourceIcons()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		keyName = "resourceMinimap",
+		name = "Minimap dots",
+		description = "Mark the same resources on the minimap.",
+		section = resourceSection,
+		position = 5
+	)
+	default boolean resourceMinimap()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "fishingMoved",
+		name = "Spot moved warning",
+		description = "Briefly mark the old tile when the spot you were fishing at disappears.",
+		section = resourceSection,
+		position = 6
+	)
+	default boolean fishingMoved()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		keyName = "miningTimers",
+		name = "Rock timers",
+		description = "Count down selected rock respawns and estimate time left on your Motherlode vein (~).",
+		section = resourceSection,
+		position = 7
+	)
+	default boolean miningTimers()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		keyName = "woodcuttingTimers",
+		name = "Tree timers",
+		description = "Count down selected tree respawns and estimate cutting time (~) on supported trees.",
+		section = resourceSection,
+		position = 8
+	)
+	default boolean woodcuttingTimers()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		keyName = "resourceReady",
+		name = "Respawn highlight",
+		description = "Briefly mark timed rocks and trees in green when they actually return.",
+		section = resourceSection,
+		position = 9
+	)
+	default boolean resourceReady()
+	{
+		return true;
+	}
+
+	@ConfigItem(
+		keyName = "gatheringFull",
+		name = "Full inventory warning",
+		description = "Briefly warn when your inventory fills during highlighted fishing, mining or woodcutting.",
+		section = resourceSection,
+		position = 10
+	)
+	default boolean gatheringFull()
+	{
+		return false;
+	}
+
+	@ConfigSection(
+		name = "Skill helpers",
+		description = "Optional inventory, work station and batch overlays.",
+		position = 7
+	)
+	String skillAidSection = "skillAidSection";
+
+	@ConfigItem(
+		keyName = "markGrace",
+		name = "Marks of Grace",
+		description = "Highlight nearby Marks of Grace on the ground and minimap, with time left when known.",
+		section = skillAidSection,
+		position = 0
+	)
+	default boolean markGrace()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "coinPouchRoom",
+		name = "Coin pouch space",
+		description = "Show room left in each coin pouch stack, using your Ardougne diary tier.",
+		section = skillAidSection,
+		position = 1
+	)
+	default boolean coinPouchRoom()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "essencePouches",
+		name = "Essence pouches",
+		description = "Show stored essence on each pouch. Red with an exclamation mark means the pouch needs repair.",
+		section = skillAidSection,
+		position = 2
+	)
+	default boolean essencePouches()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "grimyHerbs",
+		name = "Grimy herbs",
+		description = "Outline unnoted grimy herbs in your inventory.",
+		section = skillAidSection,
+		position = 3
+	)
+	default boolean grimyHerbs()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "cookingRanges",
+		name = "Cooking ranges",
+		description = "Highlight the closest nearby cooking range.",
+		section = skillAidSection,
+		position = 4
+	)
+	default boolean cookingRanges()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "cookingFires",
+		name = "Cooking fires",
+		description = "Highlight the closest nearby cooking fire.",
+		section = skillAidSection,
+		position = 5
+	)
+	default boolean cookingFires()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "smithingAnvils",
+		name = "Anvils",
+		description = "Highlight the closest nearby anvil.",
+		section = skillAidSection,
+		position = 6
+	)
+	default boolean smithingAnvils()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "smithingFurnaces",
+		name = "Furnaces",
+		description = "Highlight the closest nearby furnace. Shared with Crafting.",
+		section = skillAidSection,
+		position = 7
+	)
+	default boolean smithingFurnaces()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "craftingWheels",
+		name = "Spinning wheels",
+		description = "Highlight the closest nearby spinning wheel.",
+		section = skillAidSection,
+		position = 8
+	)
+	default boolean craftingWheels()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "craftingLooms",
+		name = "Looms",
+		description = "Highlight the closest nearby loom.",
+		section = skillAidSection,
+		position = 9
+	)
+	default boolean craftingLooms()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "craftingPottery",
+		name = "Pottery tools",
+		description = "Highlight the nearest pottery wheel and kiln.",
+		section = skillAidSection,
+		position = 10
+	)
+	default boolean craftingPottery()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "cookingBatch",
+		name = "Cooking batches",
+		description = "Estimate actions left from the ingredients used during Cooking. Show a short alert when the batch runs out.",
+		section = skillAidSection,
+		position = 11
+	)
+	default boolean cookingBatch()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "herbloreBatch",
+		name = "Herblore batches",
+		description = "Estimate actions left from the ingredients used during Herblore. Show a short alert when the batch runs out.",
+		section = skillAidSection,
+		position = 12
+	)
+	default boolean herbloreBatch()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "fletchingBatch",
+		name = "Fletching batches",
+		description = "Estimate actions left from the ingredients used during Fletching. Show a short alert when the batch runs out.",
+		section = skillAidSection,
+		position = 13
+	)
+	default boolean fletchingBatch()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "smithingBatch",
+		name = "Smithing batches",
+		description = "Estimate actions left from the ingredients used during Smithing. Show a short alert when the batch runs out.",
+		section = skillAidSection,
+		position = 14
+	)
+	default boolean smithingBatch()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "craftingBatch",
+		name = "Crafting batches",
+		description = "Estimate actions left from the ingredients used during Crafting. Show a short alert when the batch runs out.",
+		section = skillAidSection,
+		position = 15
+	)
+	default boolean craftingBatch()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "constructionBatch",
+		name = "Construction batches",
+		description = "Estimate actions left from the ingredients used during Construction. Show a short alert when the batch runs out.",
+		section = skillAidSection,
+		position = 16
+	)
+	default boolean constructionBatch()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "firemakingBatch",
+		name = "Firemaking batches",
+		description = "Estimate actions left from the ingredients used during Firemaking. Show a short alert when the batch runs out.",
+		section = skillAidSection,
+		position = 17
+	)
+	default boolean firemakingBatch()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "plankSackCount",
+		name = "Plank sack count",
+		description = "Show the total number of planks stored in your plank sack.",
+		section = skillAidSection,
+		position = 18
+	)
+	default boolean plankSackCount()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "wintertodtBraziers",
+		name = "Wintertodt braziers",
+		description = "Mark unlit and broken braziers nearby. The marker clears once the brazier is lit.",
+		section = skillAidSection,
+		position = 19
+	)
+	default boolean wintertodtBraziers()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "fletchingStrings",
+		name = "Missing strings",
+		description = "Outline unstrung bows in orange when you have no matching bow or crossbow strings.",
+		section = skillAidSection,
+		position = 20
+	)
+	default boolean fletchingStrings()
+	{
+		return false;
+	}
+
 	@ConfigItem(
 		keyName = "markerResetTarget",
 		name = "Reset markers",
@@ -163,13 +561,25 @@ public interface SkillingToolkitConfig extends Config
 	@ConfigItem(
 		keyName = "showHerbRunCountdown",
 		name = "Herb run countdown",
-		description = "Show a panel countdown for herb runs. The timer counts from the latest planted herb seed.",
+		description = "Show an estimated countdown in the panel and infobox from the latest planted herb seed.",
 		section = farmingSection,
 		position = 7
 	)
 	default boolean showHerbRunCountdown()
 	{
 		return true;
+	}
+
+	@ConfigItem(
+		keyName = "showCropWarnings",
+		name = "Crop warnings",
+		description = "Mark diseased and dead crops on loaded farming patches.",
+		section = farmingSection,
+		position = 8
+	)
+	default boolean showCropWarnings()
+	{
+		return false;
 	}
 
 	@ConfigItem(
@@ -187,7 +597,7 @@ public interface SkillingToolkitConfig extends Config
 	@ConfigItem(
 		keyName = "showBirdhouseRunCountdown",
 		name = "Birdhouse countdown",
-		description = "Show a panel countdown for birdhouse runs. The timer counts from the latest seeded birdhouse.",
+		description = "Show a countdown in the panel and infobox from the latest seeded birdhouse, independent of check marks.",
 		section = hunterSection,
 		position = 1
 	)

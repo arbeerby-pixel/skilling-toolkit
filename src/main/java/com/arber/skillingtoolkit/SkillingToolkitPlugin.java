@@ -24,6 +24,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
 import java.util.Set;
+import java.util.concurrent.ConcurrentHashMap;
+import java.util.concurrent.atomic.AtomicInteger;
 import java.util.function.IntFunction;
 import java.util.function.IntToLongFunction;
 import java.util.regex.Matcher;
@@ -47,6 +49,7 @@ import net.runelite.api.NPC;
 import net.runelite.api.ObjectComposition;
 import net.runelite.api.Player;
 import net.runelite.api.Scene;
+import net.runelite.api.ScriptID;
 import net.runelite.api.Skill;
 import net.runelite.api.Tile;
 import net.runelite.api.coords.WorldPoint;
@@ -55,10 +58,12 @@ import net.runelite.api.events.GameObjectDespawned;
 import net.runelite.api.events.GameObjectSpawned;
 import net.runelite.api.events.GameStateChanged;
 import net.runelite.api.events.GameTick;
+import net.runelite.api.events.InteractingChanged;
 import net.runelite.api.events.ItemContainerChanged;
 import net.runelite.api.events.MenuEntryAdded;
 import net.runelite.api.events.MenuOptionClicked;
 import net.runelite.api.events.PostClientTick;
+import net.runelite.api.events.ScriptPreFired;
 import net.runelite.api.events.StatChanged;
 import net.runelite.api.events.VarbitChanged;
 import net.runelite.api.gameval.InterfaceID;
@@ -87,8 +92,8 @@ import net.runelite.client.util.Text;
 @PluginDescriptor(
 	name = "Skilling Toolkit",
 	configName = SkillingToolkitConfig.GROUP,
-	description = "Adds Farming, Hunter, and Mining helpers, Motherlode Mine loot tracking, skilling trackers, inventory helpers, and a Trade-tab clock.",
-	tags = {"skilling", "farming", "mining", "motherlode", "ores", "loot", "compost", "protection", "birdhouse", "hunter", "impling", "herb", "sack", "tracker", "xp", "profit", "cost", "clock", "inventory"}
+	description = "Skilling helpers with resource timers, inventory tips, batch counters, loot logs and XP/GP trackers.",
+	tags = {"skilling", "fishing", "woodcutting", "farming", "mining", "motherlode", "ores", "loot", "compost", "protection", "birdhouse", "hunter", "impling", "herb", "sack", "tracker", "xp", "profit", "cost", "clock", "inventory"}
 )
 public class SkillingToolkitPlugin extends Plugin
 {
@@ -105,6 +110,9 @@ public class SkillingToolkitPlugin extends Plugin
 	private static final int IGNORED_INVENTORY_RETURN_TICKS = 12;
 	private static final int PENDING_INVENTORY_VALUE_TICKS = 8;
 	private static final int PENDING_PROCESSING_ACTIVITY_TICKS = 4;
+	private static final int THIEVING_SOURCE_TICK_WINDOW = 12;
+	private static final int ITEM_NAME_LOAD_ATTEMPTS = 20;
+	private static final String ITEM_NAME_LOADING_TEXT = "Loading...";
 	private static final int PENDING_HERB_CLEANING_TICKS = 4;
 	private static final int ACTIVE_SKILL_INVENTORY_TICKS = 8;
 	private static final int UPDATE_SCROLL_READY_TICKS = 2;
@@ -205,7 +213,6 @@ public class SkillingToolkitPlugin extends Plugin
 	private static final long BIRDHOUSE_DURATION_MILLIS = 50L * 60_000L;
 	private static final long HERB_RUN_DURATION_MILLIS = 80L * 60_000L;
 	private static final long BIRDHOUSE_STATS_RUN_GROUP_MILLIS = 10L * 60_000L;
-	private static final long FARMING_STATS_RUN_GROUP_MILLIS = 15L * 60_000L;
 	private static final int TEARS_OF_GUTHIX_MIN_X = 3200;
 	private static final int TEARS_OF_GUTHIX_MAX_X = 3265;
 	private static final int TEARS_OF_GUTHIX_MIN_Y = 9479;
@@ -225,14 +232,13 @@ public class SkillingToolkitPlugin extends Plugin
 		ItemID.UNCUT_RUBY,
 		ItemID.UNCUT_DIAMOND);
 	private static final String[] UPDATE_SCROLL_NOTES = {
-		"Mining now includes an icon loot log for ores and Motherlode Mine sack rewards, with quantities and values.",
-		"New per-skill panels track processed items, XP, XP/hr, output value, cost, profit, and GP/XP.",
-		"Farming helpers now include compost, needs-compost, protection checks, Anima timers, and permanent compost marker support.",
-		"Hunter now includes birdhouse stats, seeded birdhouse checks, and a configurable impling finder.",
-		"Herb sack viewer shows checked contents and estimated value on hover.",
-		"Tracker resets now refresh inventory baselines to avoid old bank or deposit movements being counted.",
-		"Chat-tab displays now respect PvM Toolkit's master off switch and restore native tabs immediately.",
-		"Explicit PvM chat-tab choices now stay stable while Skilling activity continues tracking in the background."
+		"Choose a skill in the new compact sidebar to turn on its helpers.",
+		"Highlight fishing spots, trees and rocks. Blue clocks show respawns; ~ indicates an estimate.",
+		"Find nearby workstations, Marks of Grace and broken or unlit Wintertodt braziers.",
+		"Check pouch contents, coin pouch space and plank sack totals in your inventory.",
+		"Batch counters estimate actions left and show when a batch stops or finishes.",
+		"Keep farming runs open across breaks and spot dead or diseased crops.",
+		"Thieving now groups loot by source and combines XP rates across targets."
 	};
 
 	private static final int[] CHAT_TAB_TRACKER_SLOT_COMPONENTS = {
@@ -497,6 +503,9 @@ public class SkillingToolkitPlugin extends Plugin
 		ItemID.SNAPE_GRASS
 	);
 	private static final Set<Integer> HOPS_SEED_ITEMS = immutableItemSet(
+		ItemID.FLAX_SEED,
+		ItemID.HEMP_SEED,
+		ItemID.COTTON_SEED,
 		ItemID.BARLEY_SEED,
 		ItemID.HAMMERSTONE_SEED,
 		ItemID.ASGARNIAN_SEED,
@@ -507,6 +516,9 @@ public class SkillingToolkitPlugin extends Plugin
 		ItemID.KELDA_SEED
 	);
 	private static final Set<Integer> HOPS_HARVEST_ITEMS = immutableItemSet(
+		ItemID.FLAX,
+		ItemID.HEMP,
+		ItemID.COTTON_BOLL,
 		ItemID.BARLEY,
 		ItemID.HAMMERSTONE_HOPS,
 		ItemID.ASGARNIAN_HOPS,
@@ -516,6 +528,11 @@ public class SkillingToolkitPlugin extends Plugin
 		ItemID.WILDBLOOD_HOPS,
 		ItemID.KELDA_HOPS
 	);
+	private static final Set<Integer> BIRD_NESTS = immutableItemSet(
+		ItemID.BIRD_NEST, ItemID.BIRD_NEST_5071, ItemID.BIRD_NEST_5072, ItemID.BIRD_NEST_5073,
+		ItemID.BIRD_NEST_5074, ItemID.BIRD_NEST_5075, ItemID.BIRD_NEST_7413, ItemID.BIRD_NEST_13653,
+		ItemID.BIRD_NEST_22798, ItemID.BIRD_NEST_22800, ItemID.CLUE_NEST_BEGINNER,
+		ItemID.CLUE_NEST_EASY, ItemID.CLUE_NEST_MEDIUM, ItemID.CLUE_NEST_HARD, ItemID.CLUE_NEST_ELITE);
 	private final Map<WorldPoint, CompostPatch> compostedPatches = new HashMap<>();
 	private final Set<WorldPoint> needsCompostPatches = new HashSet<>();
 	private final Map<WorldPoint, Integer> protectedPatches = new HashMap<>();
@@ -523,8 +540,11 @@ public class SkillingToolkitPlugin extends Plugin
 	private final Set<WorldPoint> seededBirdhouses = new HashSet<>();
 	private final Map<WorldPoint, Long> birdhouseReadyAtMillis = new HashMap<>();
 	private final Set<WorldPoint> visibleFarmingPatches = new HashSet<>();
+	private final Map<WorldPoint, String> cropWarnings = new HashMap<>();
 	private final Set<WorldPoint> visibleAnimaPatches = new HashSet<>();
 	private final Set<WorldPoint> activeProtectableFarmingPatches = new HashSet<>();
+	private final ResourceHighlights resources = new ResourceHighlights();
+	private final ProductionBatch production = new ProductionBatch();
 	private final Map<Integer, String> chatTabOriginalTexts = new HashMap<>();
 	private final Map<Integer, ChatTabTextStyle> chatTabOriginalStyles = new HashMap<>();
 	private final Map<Integer, String> activeChatTabTexts = new HashMap<>();
@@ -532,10 +552,24 @@ public class SkillingToolkitPlugin extends Plugin
 	private final Set<Integer> activeChatTabOverrides = new HashSet<>();
 	private final List<ChatTabTrackerType> activeChatTabTrackerOrder = new ArrayList<>();
 	private final EnumMap<Skill, Integer> lastSkillExperience = new EnumMap<>(Skill.class);
-	private final EnumMap<Skill, Integer> trackerBaseExperience = new EnumMap<>(Skill.class);
 	private final EnumMap<Skill, Long> xpGainedBySkill = new EnumMap<>(Skill.class);
 	private final EnumMap<SkillingToolkitStatsPeriod, SkillingToolkitStats> statsByPeriod = new EnumMap<>(SkillingToolkitStatsPeriod.class);
-	private final EnumMap<FarmingActivityType, Long> lastFarmingStatsRunAtMillis = new EnumMap<>(FarmingActivityType.class);
+	private final Map<FarmingActivityType, FarmingRun> farmingRuns = Map.of(
+		FarmingActivityType.HERBS, new FarmingRun(),
+		FarmingActivityType.ALLOTMENTS, new FarmingRun(),
+		FarmingActivityType.HOPS, new FarmingRun());
+	private PendingPlanting pendingPlanting;
+	private String runProfile;
+	private HerbHarvest sackHarvest;
+	private long sackHarvestXp;
+	private long inventoryHarvest;
+	private int sackHarvestUntil;
+	private FarmingActivityType pendingClear;
+	private int pendingClearVarbit;
+	private int pendingClearTick;
+	private Set<Integer> expectedGains = Collections.emptySet();
+	private Set<Integer> expectedSeeds = Collections.emptySet();
+	private int expectedUntilTick;
 	private final Map<Integer, Long> lastInventoryQuantities = new HashMap<>();
 	private final Map<Integer, Long> motherlodeWithdrawalSnapshot = new HashMap<>();
 	private final Map<Integer, Long> ignoredInventoryReturns = new HashMap<>();
@@ -544,6 +578,8 @@ public class SkillingToolkitPlugin extends Plugin
 	private final List<PendingProcessingInventoryChange> pendingProcessingInventoryChanges = new ArrayList<>();
 	private final List<PendingProcessingXp> pendingProcessingXp = new ArrayList<>();
 	private final List<PendingHerbCleaning> pendingHerbCleanings = new ArrayList<>();
+	private final Map<Integer, String> statsItemDisplayNames = new ConcurrentHashMap<>();
+	private final Set<Integer> pendingStatsItemDisplayNames = ConcurrentHashMap.newKeySet();
 	private final HerbSackContents herbSackContents = new HerbSackContents();
 	private final EnumMap<HerbSackHerb, Integer> pendingHerbSackQuantities = new EnumMap<>(HerbSackHerb.class);
 
@@ -578,12 +614,19 @@ public class SkillingToolkitPlugin extends Plugin
 	private SkillingToolkitOverlay overlay;
 
 	@Inject
+	private SkillingMinimapOverlay minimapOverlay;
+
+	@Inject
+	private SkillInventoryOverlay skillInventoryOverlay;
+
+	@Inject
 	private HerbSackOverlay herbSackOverlay;
 
 	@Inject
 	private SkillingToolkitUpdatePanel updatePanel;
 
 	private InventorySpacesInfoBox inventorySpacesInfoBox;
+	private ProductionInfoBox productionInfoBox;
 	private RunCountdownInfoBox herbRunCountdownInfoBox;
 	private RunCountdownInfoBox birdhouseRunCountdownInfoBox;
 	private SkillingToolkitPanel toolkitPanel;
@@ -619,6 +662,8 @@ public class SkillingToolkitPlugin extends Plugin
 	private int pendingEquipmentTransferTick = Integer.MIN_VALUE;
 	private Skill activeSkillingSkill;
 	private int lastSkillingXpTick = Integer.MIN_VALUE;
+	private String lastThievingActivityName = "";
+	private int lastThievingActivityTick = Integer.MIN_VALUE;
 	private long birdhouseRunReadyAtMillis;
 	private long herbRunReadyAtMillis;
 	private boolean readingHerbSackContents;
@@ -936,6 +981,8 @@ public class SkillingToolkitPlugin extends Plugin
 		setSharedSkillingChatTabSuppression(false);
 		toolkitUiGeneration++;
 		overlayManager.add(overlay);
+		overlayManager.add(minimapOverlay);
+		overlayManager.add(skillInventoryOverlay);
 		overlayManager.add(herbSackOverlay);
 		loadCompostPatches();
 		loadNeedsCompostPatches();
@@ -975,6 +1022,11 @@ public class SkillingToolkitPlugin extends Plugin
 		started = false;
 		setSharedSkillingChatTabSuppression(true);
 		overlayManager.remove(overlay);
+		overlayManager.remove(minimapOverlay);
+		overlayManager.remove(skillInventoryOverlay);
+		clearProduction();
+		resources.clear();
+		cropWarnings.clear();
 		overlayManager.remove(herbSackOverlay);
 		removeToolkitNavigation();
 		removeInventoryInfoBox();
@@ -1007,9 +1059,14 @@ public class SkillingToolkitPlugin extends Plugin
 		pendingProcessingInventoryChanges.clear();
 		pendingProcessingXp.clear();
 		pendingHerbCleanings.clear();
-		lastFarmingStatsRunAtMillis.clear();
+		resetRunInteractions();
+		farmingRuns.values().forEach(FarmingRun::end);
+		runProfile = null;
 		pendingEquipmentTransferTick = Integer.MIN_VALUE;
 		activeSkillingSkill = null;
+		lastThievingActivityName = "";
+		statsItemDisplayNames.clear();
+		pendingStatsItemDisplayNames.clear();
 		lastSkillingXpTick = Integer.MIN_VALUE;
 		resetPendingHerbSackCheck();
 		herbSackContents.forget();
@@ -1112,8 +1169,16 @@ public class SkillingToolkitPlugin extends Plugin
 	@Subscribe
 	public void onGameStateChanged(GameStateChanged event)
 	{
+		if (event.getGameState() != GameState.LOGGED_IN)
+		{
+			clearProduction();
+			resources.clear();
+			cropWarnings.clear();
+			lastHarvestSceneScanTick = tickCount - HARVEST_SCENE_SCAN_INTERVAL;
+		}
 		if (event.getGameState() == GameState.LOGGED_IN)
 		{
+			checkRunProfile();
 			ignoreInventoryTrackingBriefly();
 			syncTrackerSkillBaselines();
 			syncInventoryInfoBox();
@@ -1123,6 +1188,7 @@ public class SkillingToolkitPlugin extends Plugin
 
 		if (isResetGameState(event.getGameState()))
 		{
+			lastSkillExperience.clear();
 			hideUpdateScroll();
 			updateScrollReadyTicks = 0;
 			restoreChatTabOverrides();
@@ -1149,14 +1215,34 @@ public class SkillingToolkitPlugin extends Plugin
 			pendingProcessingInventoryChanges.clear();
 			pendingProcessingXp.clear();
 			pendingHerbCleanings.clear();
-			lastFarmingStatsRunAtMillis.clear();
+			resetRunInteractions();
 			pendingEquipmentTransferTick = Integer.MIN_VALUE;
 			activeSkillingSkill = null;
+			lastThievingActivityName = "";
 			lastSkillingXpTick = Integer.MIN_VALUE;
 			resetPendingHerbSackCheck();
 			lastSeenImplings.clear();
 			trackedImplings = Collections.emptyList();
 			inventoryTrackerBaselineReady = false;
+		}
+	}
+
+	@Subscribe
+	public void onInteractingChanged(InteractingChanged event)
+	{
+		if (event.getSource() == client.getLocalPlayer() && event.getTarget() instanceof NPC
+			&& config.fishingTarget() != FishingTarget.OFF)
+		{
+			resources.rememberSpot((NPC) event.getTarget(), config.fishingTarget());
+		}
+	}
+
+	@Subscribe
+	public void onScriptPreFired(ScriptPreFired event)
+	{
+		if (event.getScriptId() == ScriptID.ADD_OVERLAYTIMER_LOC && event.getScriptEvent() != null)
+		{
+			resources.timers.onTimer(event.getScriptEvent().getArguments());
 		}
 	}
 
@@ -1170,17 +1256,20 @@ public class SkillingToolkitPlugin extends Plugin
 		}
 
 		ensureToolkitOwnerAvailable();
+		checkRunProfile();
 
 		if (inventoryTrackerIgnoreTicks > 0)
 		{
 			inventoryTrackerIgnoreTicks--;
 		}
 
-		if (isInventoryTransferInterfaceOpen())
+		boolean storageOpen = isInventoryTransferInterfaceOpen();
+		if (storageOpen)
 		{
 			ignoreInventoryTrackingForStorage();
 		}
 
+		checkFarmingChanges();
 		cleanupPendingInventoryValueChanges();
 		cleanupPendingProcessingActivity();
 		cleanupPendingHerbCleanings();
@@ -1195,6 +1284,8 @@ public class SkillingToolkitPlugin extends Plugin
 		syncTrackerSkillBaselines();
 		detectCropProtectionDialog();
 		syncVisibleFarmingPatchesAndReadyMarkers();
+		resources.update(client, config, storageOpen);
+		syncProduction(storageOpen);
 		refreshTrackedImplings();
 		updateUpdateScroll();
 		refreshToolkitPanel();
@@ -1266,14 +1357,18 @@ public class SkillingToolkitPlugin extends Plugin
 			return;
 		}
 
+		boolean theft = recordThievingInteraction(event);
 		recordHerbSackCheck(event);
 		recordProtectionPaymentSelection(event);
-		recordCompostPatchSelection(event);
 		if (isEquipmentTransferInteraction(event))
 		{
 			pendingEquipmentTransferTick = tickCount;
 		}
 		boolean farmingWorldInteraction = isFarmingWorldInteraction(event.getMenuAction());
+		if (farmingWorldInteraction)
+		{
+			resources.timers.click(client.getTopLevelWorldView(), event);
+		}
 		String target = cleanFarmingText(event.getMenuTarget());
 		boolean farmingMenuTarget = farmingWorldInteraction
 			&& (isFarmingPatchName(target) || isFarmingCropName(target) || isAnimaPatchText(target));
@@ -1283,13 +1378,15 @@ public class SkillingToolkitPlugin extends Plugin
 		if (menuPatch != null)
 		{
 			currentFarmingPatch = menuPatch;
+			currentCompostPatch = menuPatch;
 		}
 		else if (farmingMenuTarget)
 		{
 			currentFarmingPatch = null;
+			currentCompostPatch = null;
 		}
 
-		if (isStorageOrTradeInteraction(event))
+		if (!theft && isStorageOrTradeInteraction(event))
 		{
 			ignoreInventoryTrackingForStorage();
 		}
@@ -1300,7 +1397,10 @@ public class SkillingToolkitPlugin extends Plugin
 
 		recordBirdhouseInteraction(event);
 
-		clearReadyPatchMarkerFromMenu(event.getMenuOption(), event.getMenuTarget(), event.getParam0(), event.getParam1(), menuPatch);
+		if (farmingWorldInteraction)
+		{
+			clearReadyPatchMarkerFromMenu(event.getMenuOption(), event.getMenuTarget(), event.getParam0(), event.getParam1(), menuPatch);
+		}
 
 		if (isProtectionPaymentInteraction(event))
 		{
@@ -1323,17 +1423,20 @@ public class SkillingToolkitPlugin extends Plugin
 		markSkillingActivity();
 		lastPatchInteraction = normalizeToKnownPatchPoint(point);
 		lastPatchInteractionTick = tickCount;
-
-		if (!config.showCompostIndicator() && !config.showCropProtectionIndicator() && !config.showPatchTimers())
+		if (menuPatch != null && menuPatch.activityType() != null)
 		{
-			return;
+			recordFarmingInteraction(menuPatch.activityType(), event, target);
 		}
 	}
 
 	@Subscribe
 	public void onMenuEntryAdded(MenuEntryAdded event)
 	{
-		clearReadyPatchMarkerFromMenu(event.getOption(), event.getTarget(), event.getActionParam0(), event.getActionParam1(), null);
+		if (isFarmingWorldInteraction(event.getMenuEntry().getType()))
+		{
+			clearReadyPatchMarkerFromMenu(event.getOption(), event.getTarget(), event.getActionParam0(),
+				event.getActionParam1(), FarmingPatch.fromObjectId(event.getIdentifier()));
+		}
 	}
 
 	@Subscribe
@@ -1345,24 +1448,26 @@ public class SkillingToolkitPlugin extends Plugin
 			return;
 		}
 
-		if (!isFarmingStatusMessageType(event.getType())
-			|| (!config.showCompostIndicator()
-				&& !config.showCropProtectionIndicator()
-				&& !config.showBirdhouseSeedIndicator()
-				&& !config.showPatchTimers()))
+		if (!isFarmingStatusMessageType(event.getType()))
 		{
 			return;
 		}
 
 		String message = cleanFarmingText(event.getMessage());
-		if (config.showBirdhouseSeedIndicator() && isBirdhouseSeededMessage(message))
+		if (pendingClear != null && (CLEAR_PATCH.matcher(message).matches()
+			|| message.contains("patch is now empty") || message.contains("allotment is now empty")
+			|| message.contains("you clear the dead") || message.contains("you remove the dead")))
+		{
+			confirmPatchClear();
+		}
+		if (isBirdhouseSeededMessage(message))
 		{
 			markSkillingActivity();
 			markLastBirdhouseSeeded();
 			return;
 		}
 
-		if (config.showBirdhouseSeedIndicator() && isBirdhouseClearMessage(message))
+		if (isBirdhouseClearMessage(message))
 		{
 			clearLastBirdhouseSeeded();
 			return;
@@ -1454,6 +1559,32 @@ public class SkillingToolkitPlugin extends Plugin
 	Map<WorldPoint, CompostPatch> getCompostedPatches()
 	{
 		return compostedPatches;
+	}
+
+	Map<WorldPoint, String> getCropWarnings()
+	{
+		return cropWarnings;
+	}
+
+	static String cropWarning(String name, String[] actions)
+	{
+		if (name == null || actions == null)
+		{
+			return null;
+		}
+		String crop = name.toLowerCase(Locale.ENGLISH);
+		for (String action : actions)
+		{
+			if (crop.startsWith("dead ") && "Clear".equalsIgnoreCase(action))
+			{
+				return "Dead";
+			}
+			if ("Cure".equalsIgnoreCase(action) || (crop.startsWith("diseased ") && "Prune".equalsIgnoreCase(action)))
+			{
+				return "Diseased";
+			}
+		}
+		return null;
 	}
 
 	Set<WorldPoint> getNeedsCompostPatches()
@@ -1566,6 +1697,22 @@ public class SkillingToolkitPlugin extends Plugin
 	long getHerbRunReadyAtMillis()
 	{
 		return herbRunReadyAtMillis;
+	}
+
+	List<ResourceHighlights.Marker> getResourceMarkers()
+	{
+		return resources.markers();
+	}
+
+	SkillingToolkitConfig resourceSettings()
+	{
+		return config;
+	}
+
+	void setResourceOption(String key, Object value)
+	{
+		configManager.setConfiguration(SkillingToolkitConfig.GROUP, key, value);
+		refreshToolkitPanel();
 	}
 
 	private void refreshTrackedImplings()
@@ -1710,6 +1857,43 @@ public class SkillingToolkitPlugin extends Plugin
 		return composition != null && isFarmingObject(composition);
 	}
 
+	private void clearProduction()
+	{
+		production.clear();
+		removeProductionBox();
+	}
+
+	private void removeProductionBox()
+	{
+		if (productionInfoBox != null)
+		{
+			infoBoxManager.removeInfoBox(productionInfoBox);
+			productionInfoBox = null;
+		}
+	}
+
+	private void syncProduction(boolean storageOpen)
+	{
+		if (storageOpen || !ProductionBatch.anyEnabled(config))
+		{
+			clearProduction();
+			return;
+		}
+		production.update(client, client.getItemContainer(InventoryID.INVENTORY), config);
+		if (production.skill() == null)
+		{
+			removeProductionBox();
+			return;
+		}
+		int material = production.material();
+		if (productionInfoBox == null || !productionInfoBox.matches(material))
+		{
+			removeProductionBox();
+			productionInfoBox = new ProductionInfoBox(this, itemManager.getImage(material), production, getItemName(material));
+			infoBoxManager.addInfoBox(productionInfoBox);
+		}
+	}
+
 	private void syncInventoryInfoBox()
 	{
 		if (!isLoggedIn() || !config.showInventorySpaces() || !isToolkitUiReady())
@@ -1726,12 +1910,6 @@ public class SkillingToolkitPlugin extends Plugin
 		}
 
 		int occupiedSlots = getOccupiedInventorySlots(inventory);
-		if (occupiedSlots == 0)
-		{
-			removeInventoryInfoBox();
-			return;
-		}
-
 		int freeSpaces = Math.max(0, INVENTORY_SIZE - occupiedSlots);
 		long inventoryValue = getInventoryValue(inventory);
 		if (inventorySpacesInfoBox == null)
@@ -1876,6 +2054,10 @@ public class SkillingToolkitPlugin extends Plugin
 		itemIds.addAll(lastInventoryQuantities.keySet());
 		itemIds.addAll(currentQuantities.keySet());
 
+		boolean storageOpen = isInventoryTransferInterfaceOpen();
+		boolean guardedTheft = inventoryTrackerIgnoreTicks > 0 && !storageOpen && !getRecentThievingActivityName().isEmpty();
+		boolean directAction = !storageOpen && tickCount <= expectedUntilTick
+			&& (!expectedGains.isEmpty() || !expectedSeeds.isEmpty());
 		Map<Integer, Long> gainedQuantities = new HashMap<>();
 		Map<Integer, Long> spentQuantities = new HashMap<>();
 		for (int itemId : itemIds)
@@ -1885,7 +2067,12 @@ public class SkillingToolkitPlugin extends Plugin
 			long diff = currentQuantity - previousQuantity;
 			if (diff > 0)
 			{
-				long ignoredQuantity = consumeIgnoredInventoryReturn(itemId, diff);
+				if (itemId == ItemID.PAYDIRT && !storageOpen)
+				{
+					resources.timers.payDirtReceived();
+				}
+				long ignoredQuantity = guardedTheft || (directAction && expectedGains.contains(itemId))
+					? 0 : consumeIgnoredInventoryReturn(itemId, diff);
 				long countedQuantity = Math.max(0L, diff - ignoredQuantity);
 				if (countedQuantity > 0)
 				{
@@ -1900,7 +2087,17 @@ public class SkillingToolkitPlugin extends Plugin
 
 		captureMotherlodeWithdrawal(gainedQuantities);
 
-		if (shouldIgnoreInventoryValueChange() || isSuspiciousEmptyInventoryRefresh(currentQuantities))
+		boolean suppressed = inventoryTrackerIgnoreTicks > 0;
+		// During the bank guard, keep a possible theft only for matching Thieving XP.
+		// Neither the generic GP tracker nor another skill may claim an unconfirmed gain.
+		if (guardedTheft && spentQuantities.isEmpty() && !gainedQuantities.isEmpty())
+		{
+			recordProcessingInventoryChange(gainedQuantities, spentQuantities, true);
+			lastInventoryQuantities.clear();
+			lastInventoryQuantities.putAll(currentQuantities);
+			return;
+		}
+		if (storageOpen || (suppressed && !directAction) || isSuspiciousEmptyInventoryRefresh(currentQuantities))
 		{
 			recordIgnoredInventoryMovement(lastInventoryQuantities, currentQuantities);
 			pendingInventoryValueChanges.clear();
@@ -1911,12 +2108,23 @@ public class SkillingToolkitPlugin extends Plugin
 			return;
 		}
 
+		// During the post-bank/login guard, only the explicitly selected action may pass.
+		// Keep the full diff for nest openings and herb cleaning before filtering it.
+		neutralizeCleanedHerbChanges(gainedQuantities, spentQuantities);
+		if (suppressed)
+		{
+			neutralizeOpenedBirdNestChanges(gainedQuantities, spentQuantities, this::getItemName);
+			filterExpectedItems(gainedQuantities, spentQuantities, expectedGains, expectedSeeds);
+		}
+
 		markBirdhouseSeededFromInventoryChange(spentQuantities);
 		markPatchTimerFromInventoryChange(spentQuantities);
-		neutralizeCleanedHerbChanges(gainedQuantities, spentQuantities);
 		neutralizeBirdHouseCrafting(gainedQuantities, spentQuantities);
 		recordBirdhouseLootStats(gainedQuantities, spentQuantities);
-		neutralizeOpenedBirdNestChanges(gainedQuantities, spentQuantities, this::getItemName);
+		if (!suppressed)
+		{
+			neutralizeOpenedBirdNestChanges(gainedQuantities, spentQuantities, this::getItemName);
+		}
 		recordFarmingActivityStats(gainedQuantities, spentQuantities);
 		InventoryValueAdjustment chargedItemAdjustment = neutralizeChargedItemChanges(
 			gainedQuantities,
@@ -1936,7 +2144,7 @@ public class SkillingToolkitPlugin extends Plugin
 			return;
 		}
 
-		recordProcessingInventoryChange(gainedQuantities, spentQuantities);
+		recordProcessingInventoryChange(gainedQuantities, spentQuantities, false);
 		queueOrCommitInventoryValueChange(gainedValue, spentValue, false);
 
 		lastInventoryQuantities.clear();
@@ -2388,38 +2596,65 @@ public class SkillingToolkitPlugin extends Plugin
 		}
 
 		cleanupPendingProcessingActivity();
-		PendingProcessingInventoryChange inventoryChange = consumePendingProcessingInventoryChange();
+		PendingProcessingInventoryChange inventoryChange = consumePendingProcessingInventoryChange(skill);
+		long now = System.currentTimeMillis();
+		String source = "";
+		if (skill == Skill.THIEVING)
+		{
+			source = inventoryChange == null || inventoryChange.activityName.isEmpty()
+				? getRecentThievingActivityName() : inventoryChange.activityName;
+			if (source.isBlank())
+			{
+				source = "Thieving";
+			}
+			for (SkillingToolkitStatsPeriod period : SkillingToolkitStatsPeriod.values())
+			{
+				getStats(period).recordTheft(source, xp, now);
+				persistStatsValue(period);
+			}
+		}
 		if (inventoryChange == null)
 		{
-			pendingProcessingXp.add(new PendingProcessingXp(skill, xp, tickCount, System.currentTimeMillis()));
+			pendingProcessingXp.add(new PendingProcessingXp(skill, xp, tickCount, now, source));
 			cleanupPendingProcessingActivity();
 			return;
 		}
 
-		addProcessingActivity(skill, xp, inventoryChange.gainedQuantities, inventoryChange.spentQuantities, inventoryChange.millis);
+		addProcessingActivity(
+			skill,
+			xp,
+			inventoryChange.gainedQuantities,
+			inventoryChange.spentQuantities,
+			inventoryChange.millis,
+			source,
+			inventoryChange.guardedTheft);
 	}
 
-	private void recordProcessingInventoryChange(Map<Integer, Long> gainedQuantities, Map<Integer, Long> spentQuantities)
+	private void recordProcessingInventoryChange(Map<Integer, Long> gainedQuantities, Map<Integer, Long> spentQuantities,
+		boolean guardedTheft)
 	{
-		if (!hasTrackableProcessingItems(gainedQuantities, spentQuantities))
+		boolean regularItems = !guardedTheft && hasTrackableProcessingItems(gainedQuantities, spentQuantities);
+		if (!guardedTheft && !regularItems && !(gainedQuantities.containsKey(ItemID.COINS_995) && !getRecentThievingActivityName().isEmpty()))
 		{
 			return;
 		}
 
 		cleanupPendingProcessingActivity();
-		PendingProcessingXp xp = consumePendingProcessingXp();
+		PendingProcessingXp xp = consumePendingProcessingXp(regularItems, !gainedQuantities.isEmpty(), guardedTheft);
 		if (xp == null)
 		{
 			pendingProcessingInventoryChanges.add(new PendingProcessingInventoryChange(
 				copyQuantityMap(gainedQuantities),
 				copyQuantityMap(spentQuantities),
 				tickCount,
-				System.currentTimeMillis()));
+				System.currentTimeMillis(),
+				getRecentThievingActivityName(),
+				guardedTheft));
 			cleanupPendingProcessingActivity();
 			return;
 		}
 
-		addProcessingActivity(xp.skill, xp.xp, gainedQuantities, spentQuantities, xp.millis);
+		addProcessingActivity(xp.skill, xp.xp, gainedQuantities, spentQuantities, xp.millis, xp.activityName, guardedTheft);
 	}
 
 	private void addProcessingActivity(
@@ -2427,8 +2662,29 @@ public class SkillingToolkitPlugin extends Plugin
 		long xp,
 		Map<Integer, Long> gainedQuantities,
 		Map<Integer, Long> spentQuantities,
-		long nowMillis)
+		long nowMillis,
+		String activityName,
+		boolean guardedTheft)
 	{
+		if (skill == Skill.THIEVING)
+		{
+			long cost = getSpentInventoryChangeValue(spentQuantities);
+			Map<Integer, Long> lootValues = new HashMap<>();
+			gainedQuantities.forEach((id, quantity) -> lootValues.put(id, getItemProfitValue(id, quantity)));
+			if (guardedTheft)
+			{
+				commitInventoryValueChange(lootValues.values().stream().mapToLong(Long::longValue).sum(), 0);
+			}
+			for (SkillingToolkitStatsPeriod period : SkillingToolkitStatsPeriod.values())
+			{
+				SkillingToolkitStats stats = getStats(period);
+				stats.recordTheftLoot(activityName, gainedQuantities, lootValues, cost, nowMillis);
+				persistStatsValue(period);
+			}
+			refreshToolkitPanel();
+			return;
+		}
+
 		ProcessingActivity activity = buildProcessingActivity(gainedQuantities, spentQuantities);
 		if (activity == null)
 		{
@@ -2511,12 +2767,15 @@ public class SkillingToolkitPlugin extends Plugin
 			&& canonicalItemId != ItemID.PLATINUM_TOKEN;
 	}
 
-	private PendingProcessingInventoryChange consumePendingProcessingInventoryChange()
+	private PendingProcessingInventoryChange consumePendingProcessingInventoryChange(Skill skill)
 	{
-		for (int index = 0; index < pendingProcessingInventoryChanges.size(); index++)
+		for (int offset = 0; offset < pendingProcessingInventoryChanges.size(); offset++)
 		{
+			int index = skill == Skill.THIEVING ? pendingProcessingInventoryChanges.size() - 1 - offset : offset;
 			PendingProcessingInventoryChange change = pendingProcessingInventoryChanges.get(index);
-			if (tickCount - change.tick <= PENDING_PROCESSING_ACTIVITY_TICKS)
+			if (skill == Skill.THIEVING
+				? matchesTheft(!change.gainedQuantities.isEmpty(), tickCount - change.tick, change.guardedTheft)
+				: !change.guardedTheft && hasTrackableProcessingItems(change.gainedQuantities, change.spentQuantities))
 			{
 				pendingProcessingInventoryChanges.remove(index);
 				return change;
@@ -2526,12 +2785,17 @@ public class SkillingToolkitPlugin extends Plugin
 		return null;
 	}
 
-	private PendingProcessingXp consumePendingProcessingXp()
+	static boolean matchesTheft(boolean gained, int age, boolean guarded)
+	{
+		return gained && (age == 0 || (!guarded && age == 1));
+	}
+
+	private PendingProcessingXp consumePendingProcessingXp(boolean regularItems, boolean gained, boolean guardedTheft)
 	{
 		for (int index = 0; index < pendingProcessingXp.size(); index++)
 		{
 			PendingProcessingXp xp = pendingProcessingXp.get(index);
-			if (tickCount - xp.tick <= PENDING_PROCESSING_ACTIVITY_TICKS)
+			if (xp.skill == Skill.THIEVING ? matchesTheft(gained, tickCount - xp.tick, guardedTheft) : regularItems)
 			{
 				pendingProcessingXp.remove(index);
 				return xp;
@@ -2631,9 +2895,18 @@ public class SkillingToolkitPlugin extends Plugin
 		return quantities;
 	}
 
-	private boolean shouldIgnoreInventoryValueChange()
+	static void filterExpectedItems(Map<Integer, Long> gained, Map<Integer, Long> spent,
+		Set<Integer> gains, Set<Integer> seeds)
 	{
-		return inventoryTrackerIgnoreTicks > 0 || isInventoryTransferInterfaceOpen();
+		gained.keySet().retainAll(gains);
+		spent.keySet().retainAll(seeds);
+	}
+
+	private void expectItems(Set<Integer> gains, Set<Integer> seeds)
+	{
+		expectedGains = gains;
+		expectedSeeds = seeds;
+		expectedUntilTick = tickCount + FARMING_STATS_INTERACTION_TICK_WINDOW;
 	}
 
 	private boolean isSuspiciousEmptyInventoryRefresh(Map<Integer, Long> currentQuantities)
@@ -2781,8 +3054,40 @@ public class SkillingToolkitPlugin extends Plugin
 
 	String getStatsItemName(int itemId)
 	{
-		String name = getItemName(itemId);
-		return name == null || name.isBlank() ? "Item " + itemId : name;
+		if (itemId <= 0)
+		{
+			return "Unknown item";
+		}
+		String cached = statsItemDisplayNames.get(itemId);
+		if (cached != null)
+		{
+			return cached;
+		}
+		if (started && pendingStatsItemDisplayNames.add(itemId))
+		{
+			// Swing must not look up item definitions directly.
+			AtomicInteger attempts = new AtomicInteger(ITEM_NAME_LOAD_ATTEMPTS);
+			clientThread.invokeLater(() ->
+			{
+				if (started && isLoggedIn())
+				{
+					String name = getItemName(itemId);
+					if (name == null || name.isBlank() || "null".equalsIgnoreCase(name))
+					{
+						if (attempts.decrementAndGet() > 0)
+						{
+							return false;
+						}
+						name = "Unknown item";
+					}
+					statsItemDisplayNames.put(itemId, name);
+					refreshToolkitPanel();
+				}
+				pendingStatsItemDisplayNames.remove(itemId);
+				return true;
+			});
+		}
+		return ITEM_NAME_LOADING_TEXT;
 	}
 
 	void addStatsItemImage(JLabel label, int itemId, long quantity)
@@ -2834,7 +3139,7 @@ public class SkillingToolkitPlugin extends Plugin
 		return getItemValue(canonicalItemId, quantity);
 	}
 
-	private static int getCleanHerbIdForGrimy(int itemId)
+	static int getCleanHerbIdForGrimy(int itemId)
 	{
 		switch (itemId)
 		{
@@ -2943,30 +3248,15 @@ public class SkillingToolkitPlugin extends Plugin
 			return;
 		}
 
-		Integer previousXp = lastSkillExperience.get(skill);
-		if (!trackerBaseExperience.containsKey(skill) || previousXp == null)
-		{
-			trackerBaseExperience.put(skill, currentXp);
-			lastSkillExperience.put(skill, currentXp);
-			return;
-		}
-
-		lastSkillExperience.put(skill, currentXp);
-		int gainedXp = currentXp - previousXp;
+		int gainedXp = xpDelta(lastSkillExperience, skill, currentXp);
 		if (gainedXp <= 0)
 		{
-			if (currentXp < trackerBaseExperience.getOrDefault(skill, currentXp))
-			{
-				trackerBaseExperience.put(skill, currentXp);
-			}
 			return;
 		}
 
 		markSkillingActivity();
-		long gainedSinceBase = Math.max(0L, (long) currentXp - trackerBaseExperience.getOrDefault(skill, currentXp));
-		long savedOffset = getXpGainedOffset(skill);
 		boolean wasInactive = getXpGained() <= 0;
-		xpGainedBySkill.put(skill, savedOffset + gainedSinceBase);
+		xpGainedBySkill.merge(skill, (long) gainedXp, Long::sum);
 		if (wasInactive && getXpGained() > 0)
 		{
 			activateChatTabTracker(ChatTabTrackerType.XP);
@@ -2975,7 +3265,17 @@ public class SkillingToolkitPlugin extends Plugin
 
 		activeSkillingSkill = skill;
 		lastSkillingXpTick = tickCount;
+		resources.gainedXp(skill, config);
+		production.gainedXp(skill);
 		addXpStats(skill, gainedXp);
+		if (skill == Skill.FARMING && pendingPlanting != null)
+		{
+			pendingPlanting.recordXp(tickCount);
+		}
+		if (skill == Skill.FARMING && sackHarvest != null)
+		{
+			sackHarvestXp += gainedXp;
+		}
 		if (skill == Skill.HUNTER && hasRecentBirdhouseXpInteraction())
 		{
 			addBirdhouseXpStats(gainedXp);
@@ -2988,6 +3288,16 @@ public class SkillingToolkitPlugin extends Plugin
 		}
 
 		addAction();
+	}
+
+	static int xpDelta(Map<Skill, Integer> lastXp, Skill skill, int currentXp)
+	{
+		if (currentXp < 0)
+		{
+			return 0;
+		}
+		Integer previous = lastXp.put(skill, currentXp);
+		return previous == null ? 0 : Math.max(0, currentXp - previous);
 	}
 
 	private void syncTrackerSkillBaselines()
@@ -3005,19 +3315,18 @@ public class SkillingToolkitPlugin extends Plugin
 
 	private void syncTrackerSkillBaseline(Skill skill)
 	{
-		if (trackerBaseExperience.containsKey(skill) && lastSkillExperience.containsKey(skill))
+		if (lastSkillExperience.containsKey(skill))
 		{
 			return;
 		}
 
 		int xp = client.getSkillExperience(skill);
-		if (xp <= 0)
+		if (xp < 0 || (xp == 0 && client.getRealSkillLevel(skill) != 1))
 		{
 			return;
 		}
 
 		lastSkillExperience.put(skill, xp);
-		trackerBaseExperience.put(skill, xp);
 	}
 
 	private void loadTrackerValues()
@@ -3034,9 +3343,15 @@ public class SkillingToolkitPlugin extends Plugin
 	{
 		for (SkillingToolkitStatsPeriod period : SkillingToolkitStatsPeriod.values())
 		{
-			statsByPeriod.put(period, SkillingToolkitStats.deserialize(getSavedStatsValue(period), getCurrentStatsPeriodId(period)));
+			String saved = getSavedStatsValue(period);
+			SkillingToolkitStats stats = SkillingToolkitStats.deserialize(saved, getCurrentStatsPeriodId(period));
+			statsByPeriod.put(period, stats);
+			if (period == SkillingToolkitStatsPeriod.ALL_TIME
+				&& stats.importLegacyTrackers(saved, profitValue, costValue, actionsValue, xpGainedBySkill))
+			{
+				persistStatsValue(period);
+			}
 		}
-		syncAllTimeStatsWithTrackerValues();
 		refreshToolkitPanel();
 	}
 
@@ -3045,7 +3360,7 @@ public class SkillingToolkitPlugin extends Plugin
 		return getStats(period).copy();
 	}
 
-	private SkillingToolkitStats getStats(SkillingToolkitStatsPeriod period)
+	private synchronized SkillingToolkitStats getStats(SkillingToolkitStatsPeriod period)
 	{
 		String currentPeriodId = getCurrentStatsPeriodId(period);
 		SkillingToolkitStats stats = statsByPeriod.get(period);
@@ -3053,7 +3368,6 @@ public class SkillingToolkitPlugin extends Plugin
 		{
 			stats = SkillingToolkitStats.deserialize(getSavedStatsValue(period), currentPeriodId);
 			statsByPeriod.put(period, stats);
-			persistStatsValue(period);
 		}
 
 		return stats;
@@ -3210,27 +3524,10 @@ public class SkillingToolkitPlugin extends Plugin
 		configManager.setConfiguration(SkillingToolkitConfig.GROUP, getSavedStatsKey(period), getStats(period).serialize());
 	}
 
-	private void syncAllTimeStatsWithTrackerValues()
-	{
-		SkillingToolkitStats allTimeStats = getStats(SkillingToolkitStatsPeriod.ALL_TIME);
-		boolean changed = allTimeStats.ensureProfitAtLeast(profitValue);
-		changed |= allTimeStats.ensureCostAtLeast(costValue);
-		changed |= allTimeStats.ensureActionsAtLeast(actionsValue);
-		for (Skill skill : SKILLING_TRACKER_SKILLS)
-		{
-			changed |= allTimeStats.ensureXpAtLeast(skill, xpGainedBySkill.getOrDefault(skill, 0L));
-		}
-
-		if (changed)
-		{
-			persistStatsValue(SkillingToolkitStatsPeriod.ALL_TIME);
-		}
-	}
-
 	private void loadXpTrackerValues()
 	{
 		xpGainedBySkill.clear();
-		trackerBaseExperience.clear();
+		lastSkillExperience.clear();
 		for (Skill skill : SKILLING_TRACKER_SKILLS)
 		{
 			xpGainedBySkill.put(skill, 0L);
@@ -3345,7 +3642,7 @@ public class SkillingToolkitPlugin extends Plugin
 
 	private boolean hasRecentDirectSkillingInventoryInteraction()
 	{
-		return hasRecentFarmingStatsInteraction() || hasRecentBirdhouseInteraction();
+		return hasRecentFarmingStatsInteraction() || hasRecentBirdhouseInteraction() || !getRecentThievingActivityName().isEmpty();
 	}
 
 	static boolean shouldAcceptInventoryValueChange(
@@ -3445,10 +3742,6 @@ public class SkillingToolkitPlugin extends Plugin
 		for (Skill skill : SKILLING_TRACKER_SKILLS)
 		{
 			xpGainedBySkill.put(skill, 0L);
-			if (isLoggedIn())
-			{
-				trackerBaseExperience.put(skill, client.getSkillExperience(skill));
-			}
 		}
 		persistXpTrackerValues();
 	}
@@ -3801,21 +4094,16 @@ public class SkillingToolkitPlugin extends Plugin
 			return;
 		}
 
-		getStats(period).resetGp();
-		persistStatsValue(period);
-		ignoredInventoryReturns.clear();
-		ignoredInventoryReturnExpiryTicks.clear();
-		pendingInventoryValueChanges.clear();
-		pendingProcessingInventoryChanges.clear();
-		pendingProcessingXp.clear();
+		// Pending inventory and XP events belong to all five periods and the live trackers.
 		clientThread.invokeLater(() ->
 		{
-			if (started && isLoggedIn())
+			if (started)
 			{
-				syncInventoryTrackerBaseline();
+				getStats(period).resetGp();
+				persistStatsValue(period);
+				refreshToolkitPanel();
 			}
 		});
-		refreshToolkitPanel();
 	}
 
 	HerbSackContents getHerbSackContents()
@@ -3883,19 +4171,6 @@ public class SkillingToolkitPlugin extends Plugin
 	private void persistActionsTrackerValue()
 	{
 		configManager.setConfiguration(SkillingToolkitConfig.GROUP, SAVED_ACTIONS_TRACKER_KEY, Long.toString(actionsValue));
-	}
-
-	private long getXpGainedOffset(Skill skill)
-	{
-		long currentGained = xpGainedBySkill.getOrDefault(skill, 0L);
-		if (!isLoggedIn() || !trackerBaseExperience.containsKey(skill))
-		{
-			return currentGained;
-		}
-
-		int currentXp = client.getSkillExperience(skill);
-		int baseXp = trackerBaseExperience.get(skill);
-		return Math.max(0L, currentGained - Math.max(0, currentXp - baseXp));
 	}
 
 	private long getXpGained()
@@ -4670,6 +4945,8 @@ public class SkillingToolkitPlugin extends Plugin
 
 	private void ignoreInventoryTrackingBriefly()
 	{
+		sackHarvest = null;
+		expectItems(Collections.emptySet(), Collections.emptySet());
 		inventoryTrackerIgnoreTicks = INVENTORY_TRACKER_IGNORE_TICKS;
 		pendingInventoryValueChanges.clear();
 		pendingProcessingInventoryChanges.clear();
@@ -4679,6 +4956,11 @@ public class SkillingToolkitPlugin extends Plugin
 
 	private void ignoreInventoryTrackingForStorage()
 	{
+		sackHarvest = null;
+		expectItems(Collections.emptySet(), Collections.emptySet());
+		lastThievingActivityName = "";
+		pendingPlanting = null;
+		pendingClear = null;
 		inventoryTrackerIgnoreTicks = Math.max(inventoryTrackerIgnoreTicks, STORAGE_INVENTORY_TRACKER_IGNORE_TICKS);
 		pendingInventoryValueChanges.clear();
 		pendingProcessingInventoryChanges.clear();
@@ -4826,7 +5108,7 @@ public class SkillingToolkitPlugin extends Plugin
 	{
 		if (!config.showCompostIndicator()
 			&& !config.showCropProtectionIndicator()
-			&& !config.showBirdhouseSeedIndicator()
+			&& !config.showCropWarnings()
 			&& !config.showPatchTimers())
 		{
 			return;
@@ -4921,45 +5203,46 @@ public class SkillingToolkitPlugin extends Plugin
 		}
 	}
 
-	private void recordCompostPatchSelection(MenuOptionClicked event)
+	private boolean recordThievingInteraction(MenuOptionClicked event)
 	{
-		if (!config.showCompostIndicator())
+		String target = thievingSource(event.getMenuOption(), event.getMenuTarget());
+		if (!target.isBlank())
 		{
-			return;
+			lastThievingActivityName = target;
+			lastThievingActivityTick = tickCount;
+			expectItems(Collections.emptySet(), Collections.emptySet());
+			return true;
 		}
-
-		FarmingPatch patch = resolveExactCompostPatch(event.getId());
-		if (patch != null)
-		{
-			currentCompostPatch = patch;
-		}
+		return false;
 	}
 
-	private FarmingPatch resolveExactCompostPatch(int objectId)
+	static String thievingSource(String action, String name)
 	{
-		if (objectId <= 0)
+		String option = cleanFarmingText(action).trim();
+		if (!"pickpocket".equals(option)
+			&& !option.startsWith("steal-from")
+			&& !option.startsWith("steal from")
+			&& !"steal".equals(option))
 		{
-			return null;
+			return "";
 		}
+		return name == null ? "" : ProcessedItemStats.normalizeActivityName(
+			Text.removeTags(name).replace('\u00a0', ' ').replaceFirst("(?i)\\s*\\(level[-: ]+\\d+\\)\\s*$", ""));
+	}
 
-		try
-		{
-			ObjectComposition patchDef = client.getObjectDefinition(objectId);
-			if (patchDef == null)
-			{
-				return null;
-			}
-
-			return FarmingPatch.fromObjectId(patchDef.getId());
-		}
-		catch (RuntimeException ignored)
-		{
-			return null;
-		}
+	private String getRecentThievingActivityName()
+	{
+		return !lastThievingActivityName.isEmpty() && tickCount - lastThievingActivityTick <= THIEVING_SOURCE_TICK_WINDOW
+			? lastThievingActivityName
+			: "";
 	}
 
 	private void recordBirdhouseInteraction(MenuOptionClicked event)
 	{
+		if (!isFarmingWorldInteraction(event.getMenuAction()) || event.getMenuAction() == MenuAction.EXAMINE_OBJECT)
+		{
+			return;
+		}
 		String option = cleanFarmingText(event.getMenuOption());
 		String target = cleanFarmingText(event.getMenuTarget());
 		if (!isBirdhouseMenuTarget(option, target, event.getId()))
@@ -4978,43 +5261,209 @@ public class SkillingToolkitPlugin extends Plugin
 		lastBirdhouseInteractionTick = tickCount;
 		if (isBirdhouseClearAction(option))
 		{
+			expectItems(BIRD_NESTS, Collections.emptySet());
 			clearBirdhouseSeeded(point);
 		}
 	}
 
 	private void recordBirdhouseLootStats(Map<Integer, Long> gainedQuantities, Map<Integer, Long> spentQuantities)
 	{
-		if (gainedQuantities.isEmpty()
-			|| !hasRecentBirdhouseInteraction()
-			|| hasBirdNestItem(spentQuantities))
+		if (!hasRecentBirdhouseInteraction())
 		{
 			return;
 		}
 
-		long nests = 0L;
-		long nestValue = 0L;
-		for (Map.Entry<Integer, Long> entry : gainedQuantities.entrySet())
-		{
-			if (!isBirdNestItem(entry.getKey()))
-			{
-				continue;
-			}
-
-			long quantity = Math.max(0L, entry.getValue());
-			nests += quantity;
-			nestValue += getItemProfitValue(entry.getKey(), quantity);
-		}
-
+		long nests = countNewNests(gainedQuantities, spentQuantities);
 		if (nests <= 0)
 		{
 			return;
 		}
 
+		long nestValue = getItemProfitValue(ItemID.BIRD_NEST_5075, nests);
 		long nowMillis = System.currentTimeMillis();
 		boolean countRun = lastBirdhouseStatsRunAtMillis <= 0L
 			|| nowMillis - lastBirdhouseStatsRunAtMillis > BIRDHOUSE_STATS_RUN_GROUP_MILLIS;
 		lastBirdhouseStatsRunAtMillis = nowMillis;
 		addBirdhouseLootStats(nests, nestValue, countRun);
+	}
+
+	static long countNewNests(Map<Integer, Long> gained, Map<Integer, Long> spent)
+	{
+		long count = 0;
+		for (int id : BIRD_NESTS)
+		{
+			count += gained.getOrDefault(id, 0L) - spent.getOrDefault(id, 0L);
+		}
+		return Math.max(0, count);
+	}
+
+	FarmingRun farmingRun(FarmingActivityType type)
+	{
+		return farmingRuns.get(type);
+	}
+
+	private void resetRunInteractions()
+	{
+		sackHarvest = null;
+		expectItems(Collections.emptySet(), Collections.emptySet());
+		pendingPlanting = null;
+		pendingClear = null;
+	}
+
+	private void checkRunProfile()
+	{
+		String profile = configManager.getRSProfileKey();
+		if (profile != null && !profile.equals(runProfile))
+		{
+			if (runProfile != null)
+			{
+				farmingRuns.values().forEach(FarmingRun::end);
+				lastBirdhouseStatsRunAtMillis = 0;
+			}
+			runProfile = profile;
+		}
+	}
+
+	private Map<Integer, Long> seedBoxContents()
+	{
+		ItemContainer box = client.getItemContainer(net.runelite.api.gameval.InventoryID.SEED_BOX);
+		return box == null ? null : snapshotInventoryQuantities(box);
+	}
+
+	private void recordFarmingInteraction(FarmingActivityType type, MenuOptionClicked event, String target)
+	{
+		String option = cleanFarmingText(event.getMenuOption());
+		boolean harvest = option.startsWith("pick") || option.startsWith("harvest");
+		boolean useItem = event.getMenuAction() == MenuAction.ITEM_USE_ON_GAME_OBJECT
+			|| event.getMenuAction() == MenuAction.WIDGET_TARGET_ON_GAME_OBJECT;
+		Widget selected = useItem ? client.getSelectedWidget() : null;
+		int selectedId = selected == null ? -1 : selected.getItemId();
+		boolean usingBox = selectedId == ItemID.SEED_BOX || selectedId == ItemID.OPEN_SEED_BOX
+			|| target.contains("seed box") || target.contains("seedbox");
+		boolean sow = useItem && (usingBox || target.contains("seed") || HERB_SEED_ITEMS.contains(selectedId)
+			|| HOPS_SEED_ITEMS.contains(selectedId) || ALLOTMENT_SEED_ITEMS.contains(selectedId));
+		if (harvest || sow)
+		{
+			Set<Integer> harvestItems = type == FarmingActivityType.HERBS ? HERB_HARVEST_ITEMS
+				: type == FarmingActivityType.HOPS ? HOPS_HARVEST_ITEMS : ALLOTMENT_HARVEST_ITEMS;
+			Set<Integer> seedItems = type == FarmingActivityType.HERBS ? HERB_SEED_ITEMS
+				: type == FarmingActivityType.HOPS ? HOPS_SEED_ITEMS : ALLOTMENT_SEED_ITEMS;
+			expectItems(harvest ? harvestItems : Collections.emptySet(), sow ? seedItems : Collections.emptySet());
+		}
+		boolean clear = option.equals("clear") || option.equals("dig-up") || option.equals("dig up");
+		boolean seedBox = sow && (usingBox
+			|| lastInventoryQuantities.containsKey(ItemID.SEED_BOX) || lastInventoryQuantities.containsKey(ItemID.OPEN_SEED_BOX));
+		boolean pickingIntoSack = harvest && type == FarmingActivityType.HERBS
+			&& (lastInventoryQuantities.containsKey(ItemID.OPEN_HERB_SACK)
+				|| lastInventoryQuantities.containsKey(ItemID.OPEN_SILKLINED_HERB_SACK));
+		if (sow || clear || harvest)
+		{
+			sackHarvest = null;
+		}
+		if (!clear && !seedBox && !pickingIntoSack)
+		{
+			return;
+		}
+		ObjectComposition definition = client.getObjectDefinition(event.getId());
+		int varbit = definition == null ? -1 : definition.getVarbitId();
+		int before = varbit >= 0 ? client.getVarbitValue(varbit) : -1;
+		if (pickingIntoSack)
+		{
+			sackHarvest = HerbHarvest.fromPatch(before);
+			sackHarvestXp = 0;
+			inventoryHarvest = 0;
+			sackHarvestUntil = tickCount + 20;
+		}
+		else if (clear)
+		{
+			pendingClear = type;
+			pendingClearVarbit = before > 3 ? varbit : -1;
+			pendingClearTick = tickCount;
+		}
+		else
+		{
+			pendingPlanting = new PendingPlanting(type, varbit, before, tickCount, seedBoxContents());
+		}
+	}
+
+	private void confirmPatchClear()
+	{
+		if (farmingRun(pendingClear).record(System.currentTimeMillis()))
+		{
+			addFarmingActivityStats(pendingClear, 0, 0, 0, 0, true);
+		}
+		pendingClear = null;
+	}
+
+	private void checkFarmingChanges()
+	{
+		// Both StatChanged and ItemContainerChanged have arrived by the game tick.
+		if (sackHarvest != null)
+		{
+			long missing = sackHarvest.missingFromInventory(sackHarvestXp, inventoryHarvest);
+			if (missing > 0)
+			{
+				long value = getItemProfitValue(sackHarvest.itemId, missing);
+				recordCrop(FarmingActivityType.HERBS, 0, 0, missing, value);
+				if (value > 0)
+				{
+					addProfit(value);
+				}
+			}
+			if (sackHarvestXp > 0)
+			{
+				sackHarvestUntil = tickCount + 5;
+			}
+			if (tickCount >= sackHarvestUntil)
+			{
+				sackHarvest = null;
+			}
+			sackHarvestXp = 0;
+			inventoryHarvest = 0;
+		}
+		if (pendingClear != null)
+		{
+			if (tickCount - pendingClearTick > 20)
+			{
+				pendingClear = null;
+			}
+			else if (pendingClearVarbit >= 0 && client.getVarbitValue(pendingClearVarbit) <= 3)
+			{
+				confirmPatchClear();
+			}
+		}
+
+		PendingPlanting planting = pendingPlanting;
+		if (planting == null)
+		{
+			return;
+		}
+		if (tickCount - planting.tick > 20)
+		{
+			pendingPlanting = null;
+			return;
+		}
+		if (!planting.ready(tickCount))
+		{
+			return;
+		}
+		int after = planting.varbit < 0 ? -1 : client.getVarbitValue(planting.varbit);
+		int id = planting.plantedSeed(after, seedBoxContents());
+		if (id == 0)
+		{
+			return;
+		}
+		pendingPlanting = null;
+		long quantity = planting.remainingSeeds(id);
+		if (quantity > 0)
+		{
+			long cost = getItemCostValue(id, quantity);
+			recordCrop(planting.type, quantity, cost, 0, 0);
+			if (cost > 0)
+			{
+				addCost(cost);
+			}
+		}
 	}
 
 	private void recordFarmingActivityStats(Map<Integer, Long> gainedQuantities, Map<Integer, Long> spentQuantities)
@@ -5025,7 +5474,8 @@ public class SkillingToolkitPlugin extends Plugin
 			return;
 		}
 
-		Map<Integer, Long> seedQuantities = hasRecentBirdhouseInteraction() ? Collections.emptyMap() : spentQuantities;
+		Map<Integer, Long> seedQuantities = hasRecentBirdhouseInteraction() && lastBirdhouseInteractionTick >= lastPatchInteractionTick
+			? Collections.emptyMap() : spentQuantities;
 		recordFarmingActivityStats(FarmingActivityType.HERBS, seedQuantities, gainedQuantities, HERB_SEED_ITEMS, HERB_HARVEST_ITEMS);
 		recordFarmingActivityStats(FarmingActivityType.ALLOTMENTS, seedQuantities, gainedQuantities, ALLOTMENT_SEED_ITEMS, ALLOTMENT_HARVEST_ITEMS);
 		recordFarmingActivityStats(FarmingActivityType.HOPS, seedQuantities, gainedQuantities, HOPS_SEED_ITEMS, HOPS_HARVEST_ITEMS);
@@ -5059,20 +5509,25 @@ public class SkillingToolkitPlugin extends Plugin
 			return;
 		}
 
+		if (pendingPlanting != null && pendingPlanting.type == type)
+		{
+			pendingPlanting.recordInventorySeeds(seedsUsed);
+		}
+		if (type == FarmingActivityType.HERBS && sackHarvest != null)
+		{
+			inventoryHarvest += harvested;
+		}
+		recordCrop(type, seedsUsed, seedCost, harvested, harvestValue);
+	}
+
+	private void recordCrop(FarmingActivityType type, long seedsUsed, long seedCost, long harvested, long harvestValue)
+	{
 		if (type == FarmingActivityType.HERBS && seedsUsed > 0)
 		{
 			updateHerbRunCountdown(System.currentTimeMillis() + HERB_RUN_DURATION_MILLIS);
 		}
 
-		addFarmingActivityStats(type, seedsUsed, seedCost, harvested, harvestValue, shouldCountFarmingRun(type));
-	}
-
-	private boolean shouldCountFarmingRun(FarmingActivityType type)
-	{
-		long nowMillis = System.currentTimeMillis();
-		long lastRunAtMillis = lastFarmingStatsRunAtMillis.getOrDefault(type, 0L);
-		lastFarmingStatsRunAtMillis.put(type, nowMillis);
-		return lastRunAtMillis <= 0L || nowMillis - lastRunAtMillis > FARMING_STATS_RUN_GROUP_MILLIS;
+		addFarmingActivityStats(type, seedsUsed, seedCost, harvested, harvestValue, farmingRun(type).record(System.currentTimeMillis()));
 	}
 
 	private long sumQuantities(Map<Integer, Long> quantities, Set<Integer> itemIds)
@@ -5104,28 +5559,10 @@ public class SkillingToolkitPlugin extends Plugin
 		return total;
 	}
 
-	private boolean hasBirdNestItem(Map<Integer, Long> quantities)
-	{
-		for (int itemId : quantities.keySet())
-		{
-			if (isBirdNestItem(itemId))
-			{
-				return true;
-			}
-		}
-
-		return false;
-	}
-
-	private boolean isBirdNestItem(int itemId)
-	{
-		return isBirdNestItemName(getItemName(itemId));
-	}
-
 	private void markBirdhouseSeededFromInventoryChange(Map<Integer, Long> spentQuantities)
 	{
-		if (!config.showBirdhouseSeedIndicator()
-			|| spentQuantities.isEmpty()
+		if (spentQuantities.isEmpty()
+			|| (lastPatchInteraction != null && lastPatchInteractionTick > lastBirdhouseInteractionTick)
 			|| !hasRecentBirdhouseInteraction())
 		{
 			return;
@@ -5341,7 +5778,7 @@ public class SkillingToolkitPlugin extends Plugin
 	private void markLastBirdhouseSeeded()
 	{
 		WorldPoint birdhousePoint = resolveRecentBirdhousePoint();
-		if (birdhousePoint == null)
+		if (birdhousePoint == null || birdhouseReadyAtMillis.containsKey(birdhousePoint))
 		{
 			return;
 		}
@@ -5465,7 +5902,6 @@ public class SkillingToolkitPlugin extends Plugin
 		}
 
 		compostedPatches.put(patchPoint, new CompostPatch(patchPoint, compostType));
-		removeNearestTrackedPatch(needsCompostPatches, patchPoint, TRACKED_PATCH_NORMALIZE_DISTANCE);
 		needsCompostPatches.remove(patchPoint);
 		persistCompostPatches();
 		persistNeedsCompostPatches();
@@ -5479,7 +5915,6 @@ public class SkillingToolkitPlugin extends Plugin
 			return;
 		}
 
-		removeNearestTrackedPatch(compostedPatches.keySet(), patchPoint, TRACKED_PATCH_NORMALIZE_DISTANCE);
 		compostedPatches.remove(patchPoint);
 		needsCompostPatches.add(patchPoint);
 		persistCompostPatches();
@@ -5535,6 +5970,9 @@ public class SkillingToolkitPlugin extends Plugin
 
 	private Set<WorldPoint> scanVisibleFarmingPatchPoints(boolean clearReadyMarkers)
 	{
+		cropWarnings.clear();
+		boolean warnings = config.showCropWarnings();
+		Set<GameObject> checked = Collections.newSetFromMap(new IdentityHashMap<>());
 		Set<WorldPoint> patchPoints = new HashSet<>();
 		Set<WorldPoint> visibleProtectablePoints = new HashSet<>();
 		Set<WorldPoint> activeProtectablePoints = new HashSet<>();
@@ -5562,14 +6000,31 @@ public class SkillingToolkitPlugin extends Plugin
 
 			for (Tile tile : row)
 			{
-				if (tile == null || tile.getGameObjects() == null)
+				if (tile == null)
 				{
 					continue;
 				}
-
-				for (GameObject gameObject : tile.getGameObjects())
+				GameObject[] objects = tile.getGameObjects();
+				if (objects == null)
 				{
+					continue;
+				}
+				for (GameObject gameObject : objects)
+				{
+					if (gameObject == null || !checked.add(gameObject))
+					{
+						continue;
+					}
 					ObjectComposition composition = getObjectComposition(gameObject);
+					if (warnings && composition != null && (FarmingPatch.fromObjectId(gameObject.getId()) != null
+						|| isAnimaPatchText(composition.getName())))
+					{
+						String status = cropWarning(composition.getName(), composition.getActions());
+						if (status != null)
+						{
+							cropWarnings.put(getKnownPatchPoint(gameObject, composition), status);
+						}
+					}
 					if (composition != null && isFarmingObject(composition))
 					{
 						WorldPoint point = getKnownPatchPoint(gameObject, composition);
@@ -5683,7 +6138,7 @@ public class SkillingToolkitPlugin extends Plugin
 
 	private WorldPoint resolveCompostMessagePatchPoint()
 	{
-		return currentCompostPatch == null ? null : currentCompostPatch.getTile();
+		return currentCompostPatch == null || !hasRecentFarmingStatsInteraction() ? null : currentCompostPatch.getTile();
 	}
 
 	private WorldPoint resolveClearMessagePatchPoint()
@@ -5695,15 +6150,15 @@ public class SkillingToolkitPlugin extends Plugin
 
 		if (lastPatchInteraction != null && tickCount - lastPatchInteractionTick <= PATCH_CLEAR_MESSAGE_TICK_WINDOW)
 		{
-			return normalizeToTrackedPatchPoint(lastPatchInteraction);
+			return lastPatchInteraction;
 		}
 
-		return resolveCompostMessagePatchPoint();
+		return null;
 	}
 
 	private void clearPatchMarkers(WorldPoint point, boolean showNeedsCompostAfterClear, boolean clearCompost)
 	{
-		WorldPoint patchPoint = normalizeToTrackedPatchPoint(point);
+		WorldPoint patchPoint = normalizeToKnownPatchPoint(point);
 		boolean changedCompost = clearCompost && removeTrackedMarker(compostedPatches.keySet(), patchPoint);
 		boolean changedProtection = removeTrackedMarker(protectedPatches.keySet(), patchPoint);
 		boolean changedNeeds = clearCompost && removeTrackedMarker(needsCompostPatches, patchPoint);
@@ -5734,35 +6189,6 @@ public class SkillingToolkitPlugin extends Plugin
 		}
 	}
 
-	private WorldPoint normalizeToTrackedPatchPoint(WorldPoint point)
-	{
-		WorldPoint knownPoint = normalizeToKnownPatchPoint(point);
-		if (knownPoint != point)
-		{
-			return knownPoint;
-		}
-
-		WorldPoint compostPoint = findNearestPoint(compostedPatches.keySet(), point, TRACKED_PATCH_NORMALIZE_DISTANCE);
-		if (compostPoint != null)
-		{
-			return compostPoint;
-		}
-
-		WorldPoint needsCompostPoint = findNearestPoint(needsCompostPatches, point, TRACKED_PATCH_NORMALIZE_DISTANCE);
-		if (needsCompostPoint != null)
-		{
-			return needsCompostPoint;
-		}
-
-		WorldPoint timerPoint = findNearestPoint(patchTimers.keySet(), point, TRACKED_PATCH_NORMALIZE_DISTANCE);
-		if (timerPoint != null)
-		{
-			return timerPoint;
-		}
-
-		return point;
-	}
-
 	private WorldPoint normalizeToProtectablePatchPoint(WorldPoint point)
 	{
 		return normalizeToKnownProtectablePatchPoint(point);
@@ -5774,7 +6200,7 @@ public class SkillingToolkitPlugin extends Plugin
 		return patch == null ? null : patch.getTile();
 	}
 
-	private WorldPoint normalizeToKnownPatchPoint(WorldPoint point)
+	private static WorldPoint normalizeToKnownPatchPoint(WorldPoint point)
 	{
 		FarmingPatch patch = FarmingPatch.nearestTo(point, KNOWN_PATCH_NORMALIZE_DISTANCE);
 		return patch == null ? point : patch.getTile();
@@ -5782,7 +6208,7 @@ public class SkillingToolkitPlugin extends Plugin
 
 	private void markReadyPatch(WorldPoint point)
 	{
-		WorldPoint patchPoint = normalizeToTrackedPatchPoint(point);
+		WorldPoint patchPoint = normalizeToKnownPatchPoint(point);
 		clearReadyPatchMarkers(patchPoint);
 	}
 
@@ -5828,14 +6254,10 @@ public class SkillingToolkitPlugin extends Plugin
 		return clearCompostOnHarvest && !permanentCompostMarkers;
 	}
 
-	private boolean removeTrackedMarker(Set<WorldPoint> points, WorldPoint anchor)
+	static boolean removeTrackedMarker(Set<WorldPoint> points, WorldPoint anchor)
 	{
-		if (points.remove(anchor))
-		{
-			return true;
-		}
-
-		return removeNearestTrackedPatch(points, anchor, KNOWN_PATCH_NORMALIZE_DISTANCE);
+		// Adjacent herb, flower and allotment tiles can be only three tiles apart.
+		return points.remove(anchor);
 	}
 
 	private void pruneExpiredPatchTimers()
@@ -5920,7 +6342,11 @@ public class SkillingToolkitPlugin extends Plugin
 
 	private WorldPoint getKnownPatchPoint(GameObject object, ObjectComposition composition)
 	{
-		FarmingPatch patch = composition == null ? null : FarmingPatch.fromObjectId(composition.getId());
+		FarmingPatch patch = FarmingPatch.fromObjectId(object.getId());
+		if (patch == null && composition != null)
+		{
+			patch = FarmingPatch.fromObjectId(composition.getId());
+		}
 		if (patch == null)
 		{
 			int maxDistance = composition == null ? KNOWN_PATCH_NORMALIZE_DISTANCE : getPatchObjectMatchDistance(composition);
@@ -6477,7 +6903,7 @@ public class SkillingToolkitPlugin extends Plugin
 			|| type == ChatMessageType.SPAM;
 	}
 
-	private static boolean isPatchClearMessage(String message)
+	static boolean isPatchClearMessage(String message)
 	{
 		return CLEAR_HERB_PATCH.matcher(message).matches()
 			|| CLEAR_ALLOTMENT.matcher(message).matches()
@@ -6486,10 +6912,11 @@ public class SkillingToolkitPlugin extends Plugin
 			|| CLEAR_SEAWEED.matcher(message).matches()
 			|| CLEAR_BELLADONNA.matcher(message).matches()
 			|| CLEAR_MUSHROOM.matcher(message).matches()
-			|| message.contains("harvest")
-			|| message.contains("clear")
-			|| message.contains("dig up")
-			|| message.contains("remove the dead");
+			|| message.contains("patch is now empty")
+			|| message.startsWith("you harvest ")
+			|| message.startsWith("you clear the dead")
+			|| message.startsWith("you dig up ")
+			|| message.startsWith("you remove the dead");
 	}
 
 	private static boolean shouldShowNeedsCompostAfterClear(String message)
@@ -6566,9 +6993,9 @@ public class SkillingToolkitPlugin extends Plugin
 
 	private static ObjectComposition getActiveObjectComposition(ObjectComposition composition)
 	{
-		if (composition == null)
+		if (composition == null || composition.getImpostorIds() == null)
 		{
-			return null;
+			return composition;
 		}
 
 		ObjectComposition impostor;
@@ -6758,7 +7185,7 @@ public class SkillingToolkitPlugin extends Plugin
 	private boolean isBirdhouseSeededMessage(String message)
 	{
 		boolean birdhouseMessage = isBirdhouseText(message);
-		if (!birdhouseMessage && !hasRecentBirdhouseInteraction())
+		if (!birdhouseMessage && (!hasRecentBirdhouseXpInteraction() || lastPatchInteractionTick > lastBirdhouseInteractionTick))
 		{
 			return false;
 		}
@@ -7355,6 +7782,7 @@ public class SkillingToolkitPlugin extends Plugin
 	private boolean isResetGameState(GameState gameState)
 	{
 		return gameState == GameState.STARTING
+			|| gameState == GameState.HOPPING
 			|| gameState == GameState.LOGIN_SCREEN
 			|| gameState == GameState.LOGIN_SCREEN_AUTHENTICATOR
 			|| gameState == GameState.LOGGING_IN
@@ -7414,6 +7842,8 @@ public class SkillingToolkitPlugin extends Plugin
 
 	private static final class PendingProcessingInventoryChange
 	{
+		private final boolean guardedTheft;
+		private final String activityName;
 		private final Map<Integer, Long> gainedQuantities;
 		private final Map<Integer, Long> spentQuantities;
 		private final int tick;
@@ -7423,8 +7853,12 @@ public class SkillingToolkitPlugin extends Plugin
 			Map<Integer, Long> gainedQuantities,
 			Map<Integer, Long> spentQuantities,
 			int tick,
-			long millis)
+			long millis,
+			String activityName,
+			boolean guardedTheft)
 		{
+			this.guardedTheft = guardedTheft;
+			this.activityName = activityName;
 			this.gainedQuantities = gainedQuantities;
 			this.spentQuantities = spentQuantities;
 			this.tick = tick;
@@ -7434,13 +7868,15 @@ public class SkillingToolkitPlugin extends Plugin
 
 	private static final class PendingProcessingXp
 	{
+		private final String activityName;
 		private final Skill skill;
 		private final long xp;
 		private final int tick;
 		private final long millis;
 
-		private PendingProcessingXp(Skill skill, long xp, int tick, long millis)
+		private PendingProcessingXp(Skill skill, long xp, int tick, long millis, String activityName)
 		{
+			this.activityName = activityName;
 			this.skill = skill;
 			this.xp = xp;
 			this.tick = tick;

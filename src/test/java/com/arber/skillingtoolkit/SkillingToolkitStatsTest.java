@@ -1,6 +1,8 @@
 package com.arber.skillingtoolkit;
 
 import java.util.List;
+import java.util.EnumMap;
+import java.util.Map;
 import net.runelite.api.Skill;
 import org.junit.Test;
 
@@ -8,6 +10,114 @@ import static org.junit.Assert.assertEquals;
 
 public class SkillingToolkitStatsTest
 {
+	@Test
+	public void savedGpResetSurvivesLegacyChatTrackerMigration()
+	{
+		SkillingToolkitStats all = new SkillingToolkitStats("all");
+		all.importLegacyTrackers("", 55000, 44000, 100, Map.of(Skill.MINING, 2000L));
+		assertEquals(55000, all.getProfitValue());
+		all.resetGp();
+		String saved = all.serialize();
+		SkillingToolkitStats loaded = SkillingToolkitStats.deserialize(saved, "all");
+		loaded.importLegacyTrackers(saved, 55000, 44000, 100, Map.of(Skill.MINING, 2000L));
+		assertEquals(0, loaded.getProfitValue());
+		assertEquals(0, loaded.getCostValue());
+		assertEquals(2000, loaded.getXp());
+		assertEquals(100, loaded.getActions());
+		loaded.addProfit(300);
+		assertEquals(300, loaded.getProfitValue());
+	}
+
+	@Test
+	public void newDayWithAnOngoingRunHasAValidAverage()
+	{
+		SkillingToolkitStats week = new SkillingToolkitStats("2026-W1");
+		week.addFarmingActivity(FarmingActivityType.HERBS, 1, 2000, 7, 4000, true);
+		week.addBirdhouseLoot(3, 6000, true);
+		SkillingToolkitStats day = new SkillingToolkitStats("2026-01-02");
+		for (SkillingToolkitStats period : List.of(day, week))
+		{
+			period.addFarmingActivity(FarmingActivityType.HERBS, 1, 2000, 8, 5000, false);
+			period.addBirdhouseLoot(4, 8000, false);
+			assertEquals(1, period.getFarmingActivityStats(FarmingActivityType.HERBS).getRuns());
+			assertEquals(1, period.getBirdhouseRuns());
+		}
+		assertEquals(8, day.getFarmingActivityStats(FarmingActivityType.HERBS).getHarvested());
+		assertEquals(15, week.getFarmingActivityStats(FarmingActivityType.HERBS).getHarvested());
+		assertEquals(7, week.getBirdhouseNests());
+	}
+
+	@Test
+	public void loginBaselineAndDuplicateEventsDoNotSwallowNewXp()
+	{
+		Map<Skill, Integer> last = new EnumMap<>(Skill.class);
+		long saved = 120_000L;
+		for (int xp : new int[]{500_000, 500_080, 500_080, 500_130})
+		{
+			saved += SkillingToolkitPlugin.xpDelta(last, Skill.FISHING, xp);
+		}
+		assertEquals(120_130, saved);
+		last.clear();
+		assertEquals(0, SkillingToolkitPlugin.xpDelta(last, Skill.FISHING, 1_000_000));
+		assertEquals(0, SkillingToolkitPlugin.xpDelta(last, Skill.MINING, 0));
+		assertEquals(35, SkillingToolkitPlugin.xpDelta(last, Skill.MINING, 35));
+		assertEquals(0, SkillingToolkitPlugin.xpDelta(last, Skill.MINING, 10));
+	}
+
+	@Test
+	public void totalsFollowTheSourceAndNotTheLatestItem()
+	{
+		String stall = SkillingToolkitPlugin.thievingSource("Steal-from", "<col=ffff00>Cannonball stall</col>");
+		assertEquals("Cannonball stall", stall);
+		assertEquals("Guard", SkillingToolkitPlugin.thievingSource("Pickpocket", "Guard <col=ff0000>(level-21)</col>"));
+		assertEquals("", SkillingToolkitPlugin.thievingSource("Examine", "Ore stall"));
+		SkillingToolkitStats stats = new SkillingToolkitStats("all");
+		stats.recordTheft(stall, 100, 1_000);
+		stats.recordTheftLoot(stall, Map.of(31906, 3L), Map.of(31906, 24L), 5, 1_000);
+		stats.recordTheft("Ore stall", 200, 6_000);
+		stats.recordTheftLoot("Ore stall", Map.of(447, 1L), Map.of(447, 300L), 0, 6_000);
+		stats.recordTheft(stall, 100, 11_000);
+		stats.recordTheftLoot(stall, Map.of(31908, 1L, 447, 1L), Map.of(31908, 15L, 447, 300L), 2, 11_000);
+		SkillingToolkitStats saved = SkillingToolkitStats.deserialize(stats.copy().serialize(), "all");
+		ProcessedItemStats source = saved.getCurrentTheftStats();
+		assertEquals(stall, source.getActivityName());
+		assertEquals(2, source.getProcessed());
+		assertEquals(200, source.getXp());
+		assertEquals(339, source.getOutputValue());
+		assertEquals(7, source.getInputCost());
+		assertEquals(332, source.getProfit());
+		assertEquals(10_000, source.getDurationMillis());
+		assertEquals(400, saved.getCombinedTheftStats().getXp());
+		assertEquals(632, saved.getCombinedTheftStats().getProfit());
+		assertEquals(10_000, saved.getCombinedTheftStats().getDurationMillis());
+		assertEquals(4, saved.getActivityStats(Skill.THIEVING).size());
+	}
+
+	@Test
+	public void newDropsDoNotEvictTotalsAndLongPausesAreExcluded()
+	{
+		SkillingToolkitStats stats = new SkillingToolkitStats("all");
+		for (int i = 1; i <= 20; i++)
+		{
+			stats.recordTheft("Guard", 100, i * 1_000);
+			stats.recordTheftLoot("Guard", Map.of(i, 1L), Map.of(i, 10L), 0, i * 1_000);
+		}
+		stats.recordTheft("Guard", 100, 300_000);
+		assertEquals(12, stats.getActivityStats(Skill.THIEVING).size());
+		assertEquals(2100, stats.getCurrentTheftStats().getXp());
+		assertEquals(200, stats.getCurrentTheftStats().getProfit());
+		assertEquals(19_000, stats.getCurrentTheftStats().getDurationMillis());
+	}
+
+	@Test
+	public void legacyItemHistoryIsStillReadableAndNotAssignedToNewSources()
+	{
+		SkillingToolkitStats stats = SkillingToolkitStats.deserialize("period=all;activities=THIEVING:31906,70,15600,0,560,1,12", "all");
+		assertEquals(15600, stats.getActivityStats(Skill.THIEVING).get(0).getXp());
+		stats.recordTheft("Cannonball stall", 221, 13000);
+		assertEquals(221, stats.getCurrentTheftStats().getXp());
+	}
+
 	@Test
 	public void roundTripsTrackedValues()
 	{

@@ -11,6 +11,23 @@ import static org.junit.Assert.assertTrue;
 public class OverlayMarkerTest
 {
 	@Test
+	public void knownNeighbouringPatchesAreNeverMergedOrClearedTogether()
+	{
+		for (FarmingPatch[] pair : new FarmingPatch[][] {
+			{FarmingPatch.ARDY_HERB, FarmingPatch.ARDY_FLOWER},
+			{FarmingPatch.MORY_HERB, FarmingPatch.MORY_FLOWER},
+			{FarmingPatch.CATHERBY_ALLOTMENT_NORTH, FarmingPatch.CATHERBY_ALLOTMENT_SOUTH}})
+		{
+			Set<WorldPoint> points = new HashSet<>();
+			points.add(pair[0].getTile());
+			assertFalse(SkillingToolkitOverlay.hasNearbyMarker(points, pair[1].getTile()));
+			assertTrue(SkillingToolkitOverlay.hasNearbyMarker(points, pair[0].getTile()));
+			assertFalse(SkillingToolkitPlugin.removeTrackedMarker(points, pair[1].getTile()));
+			assertTrue(points.contains(pair[0].getTile()));
+		}
+	}
+
+	@Test
 	public void nearbyCompostMarkersAreMerged()
 	{
 		Set<WorldPoint> rendered = new HashSet<>();

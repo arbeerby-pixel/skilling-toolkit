@@ -11,18 +11,20 @@ import java.util.EnumMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.BooleanSupplier;
 import java.util.function.Consumer;
+import java.util.function.Supplier;
 import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.JButton;
+import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
 import javax.swing.JLabel;
 import javax.swing.JPanel;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
-import javax.swing.ToolTipManager;
 import net.runelite.api.Skill;
 import net.runelite.client.ui.ColorScheme;
 import net.runelite.client.ui.FontManager;
@@ -42,14 +44,14 @@ class SkillingToolkitPanel extends PluginPanel
 	private static final Color TOGGLE_OFF_HOVER_BACKGROUND = new Color(45, 45, 45);
 	private static final Color ON_COLOR = new Color(100, 255, 130);
 	private static final Color OFF_COLOR = new Color(255, 110, 110);
-	private static final int TOOLTIP_INITIAL_DELAY_MILLIS = 120;
-	private static final int TOOLTIP_RESHOW_DELAY_MILLIS = 40;
 	private static final PanelSelection OVERVIEW_SELECTION = new PanelSelection("Overview", null);
 
 	private final SkillingToolkitPlugin plugin;
 	private final Map<SkillingToolkitStatsPeriod, JButton> periodButtons = new EnumMap<>(SkillingToolkitStatsPeriod.class);
 	private final Map<FarmingActivityType, FarmingStatsLabels> farmingStatLabels = new EnumMap<>(FarmingActivityType.class);
 	private final List<QuickToggle> quickToggles = new ArrayList<>();
+	private final List<Runnable> resourceControls = new ArrayList<>();
+	private final AtomicBoolean refreshQueued = new AtomicBoolean();
 	private final PanelSelection[] panelSelections = createPanelSelections();
 	private JPanel dynamicContent;
 	private PanelSelection selectedPanel = OVERVIEW_SELECTION;
@@ -57,6 +59,7 @@ class SkillingToolkitPanel extends PluginPanel
 	private JLabel statCostValue;
 	private JButton statResetGpButton;
 	private JLabel statXpValue;
+	private JLabel thievingRate;
 	private JLabel statTopSkillValue;
 	private JLabel statActiveSkillsValue;
 	private JLabel statActionsValue;
@@ -81,8 +84,6 @@ class SkillingToolkitPanel extends PluginPanel
 	SkillingToolkitPanel(SkillingToolkitPlugin plugin)
 	{
 		this.plugin = plugin;
-		ToolTipManager.sharedInstance().setInitialDelay(TOOLTIP_INITIAL_DELAY_MILLIS);
-		ToolTipManager.sharedInstance().setReshowDelay(TOOLTIP_RESHOW_DELAY_MILLIS);
 		setLayout(new BorderLayout());
 		setBackground(ColorScheme.DARK_GRAY_COLOR);
 		setBorder(BorderFactory.createEmptyBorder(10, 10, 10, 10));
@@ -97,10 +98,10 @@ class SkillingToolkitPanel extends PluginPanel
 		title.setFont(FontManager.getRunescapeBoldFont());
 		title.setAlignmentX(CENTER_ALIGNMENT);
 		content.add(title);
-		content.add(Box.createVerticalStrut(24));
+		content.add(Box.createVerticalStrut(16));
 
 		addPanelSelector(content);
-		content.add(Box.createVerticalStrut(14));
+		content.add(Box.createVerticalStrut(8));
 
 		dynamicContent = new JPanel();
 		dynamicContent.setLayout(new BoxLayout(dynamicContent, BoxLayout.Y_AXIS));
@@ -112,13 +113,20 @@ class SkillingToolkitPanel extends PluginPanel
 
 	void refresh()
 	{
+		// One action can update multiple stats and config keys on the same tick.
+		if (!refreshQueued.compareAndSet(false, true))
+		{
+			return;
+		}
 		SwingUtilities.invokeLater(() ->
 		{
+			refreshQueued.set(false);
+			resourceControls.forEach(Runnable::run);
 			for (Map.Entry<SkillingToolkitStatsPeriod, JButton> entry : periodButtons.entrySet())
 			{
 				boolean selected = entry.getKey() == selectedPeriod;
 				entry.getValue().setBackground(selected ? ColorScheme.BRAND_ORANGE : ColorScheme.DARKER_GRAY_COLOR);
-				entry.getValue().setForeground(selected ? Color.BLACK : Color.WHITE);
+				entry.getValue().setForeground(selected ? Color.BLACK : ColorScheme.TEXT_COLOR);
 			}
 
 			SkillingToolkitStats stats = plugin.getStatsSnapshot(selectedPeriod);
@@ -138,6 +146,10 @@ class SkillingToolkitPanel extends PluginPanel
 			if (statXpValue != null)
 			{
 				statXpValue.setText(formatXp(selectedPanel.skill == null ? stats.getXp() : stats.getXp(selectedPanel.skill)));
+			}
+			if (thievingRate != null)
+			{
+				thievingRate.setText(formatXpPerHour(stats.getCombinedTheftStats()));
 			}
 			if (statTopSkillValue != null)
 			{
@@ -185,6 +197,13 @@ class SkillingToolkitPanel extends PluginPanel
 				labels.harvested.setText(formatCount(farmingStats.getHarvested()));
 				labels.harvestValue.setText(formatGp(farmingStats.getHarvestValue()));
 				labels.avgHarvested.setText(formatAverageCount(farmingStats.getHarvested(), farmingStats.getRuns()));
+				FarmingRun run = plugin.farmingRun(farmingEntry.getKey());
+				boolean active = run.active(System.currentTimeMillis());
+				labels.start.setText(active ? "Keep open" : "Start run");
+				labels.start.setVisible(!run.isManual());
+				labels.end.setVisible(active || run.isManual());
+				labels.end.setText(run.isManual() && !active ? "Cancel" : "End run");
+				labels.runs.setForeground(run.isManual() ? PROFIT_COLOR : ACTION_COLOR);
 				if (labels.readyIn != null)
 				{
 					setCountdownText(labels.readyIn, plugin.shouldShowHerbRunCountdown(), plugin.getHerbRunReadyAtMillis());
@@ -216,11 +235,9 @@ class SkillingToolkitPanel extends PluginPanel
 
 		JLabel label = new JLabel("Panel");
 		label.setForeground(ColorScheme.TEXT_COLOR);
-		JComboBox<PanelSelection> selector = new JComboBox<>(panelSelections);
-		selector.setFocusable(false);
+		label.setFont(FontManager.getRunescapeFont());
+		JComboBox<PanelSelection> selector = ToolkitControls.choice(panelSelections);
 		selector.setSelectedItem(selectedPanel);
-		selector.setBackground(ColorScheme.DARKER_GRAY_COLOR);
-		selector.setForeground(Color.WHITE);
 		selector.setToolTipText("<html><b>Panel</b><br>Choose which skill panel to show.</html>");
 		selector.addActionListener(e ->
 		{
@@ -263,7 +280,7 @@ class SkillingToolkitPanel extends PluginPanel
 		}
 		else
 		{
-			addSkillPlaceholderPanel(dynamicContent, selectedPanel.skill);
+			addSkillPanel(dynamicContent, selectedPanel.skill);
 		}
 
 		dynamicContent.revalidate();
@@ -275,10 +292,12 @@ class SkillingToolkitPanel extends PluginPanel
 		periodButtons.clear();
 		farmingStatLabels.clear();
 		quickToggles.clear();
+		resourceControls.clear();
 		statProfitValue = null;
 		statCostValue = null;
 		statResetGpButton = null;
 		statXpValue = null;
+		thievingRate = null;
 		statTopSkillValue = null;
 		statActiveSkillsValue = null;
 		statActionsValue = null;
@@ -302,7 +321,6 @@ class SkillingToolkitPanel extends PluginPanel
 
 	private void addOverviewPanel(JPanel content)
 	{
-		content.add(section("Overview"));
 		addPeriodControls(content);
 
 		JPanel gpCard = collapsibleCard("All skills GP", true, body ->
@@ -346,8 +364,14 @@ class SkillingToolkitPanel extends PluginPanel
 
 	private void addFarmingPanel(JPanel content)
 	{
-		content.add(section("Farming"));
 		addPeriodControls(content);
+		JPanel options = new JPanel(new GridLayout(1, 1));
+		options.setBackground(CARD_BACKGROUND);
+		options.setMaximumSize(new Dimension(Integer.MAX_VALUE, 28));
+		resourceCheck(options, "Crop warnings", "showCropWarnings", plugin.resourceSettings()::showCropWarnings,
+			"Mark dead or diseased crops on nearby patches.");
+		content.add(options);
+		content.add(Box.createVerticalStrut(8));
 		content.add(farmingStatsCard(FarmingActivityType.HERBS, "Herb runs", "Herbs", "Herb value", true));
 		content.add(Box.createVerticalStrut(8));
 		content.add(farmingStatsCard(FarmingActivityType.ALLOTMENTS, "Allotments", "Crops", "Crop value", true));
@@ -357,7 +381,6 @@ class SkillingToolkitPanel extends PluginPanel
 
 	private void addHunterPanel(JPanel content)
 	{
-		content.add(section("Hunter"));
 		addPeriodControls(content);
 
 		JPanel xpCard = collapsibleCard("Hunter XP", true, body ->
@@ -422,15 +445,30 @@ class SkillingToolkitPanel extends PluginPanel
 		content.add(implingCard);
 	}
 
-	private void addSkillPlaceholderPanel(JPanel content, Skill skill)
+	private void addSkillPanel(JPanel content, Skill skill)
 	{
 		String skillName = formatSkillName(skill);
-		content.add(section(skillName));
 		addPeriodControls(content);
-
+		if (skill == Skill.FISHING)
+		{
+			addResourceControls(content, "Fishing spots", "fishingTarget", FishingTarget.values(), plugin.resourceSettings()::fishingTarget);
+		}
+		else if (skill == Skill.WOODCUTTING)
+		{
+			addResourceControls(content, "Tree highlights", "woodcuttingTarget", WoodcuttingTarget.values(), plugin.resourceSettings()::woodcuttingTarget);
+		}
+		else
+		{
+			addSkillHelpers(content, skill);
+		}
 		JPanel xpCard = collapsibleCard(skillName + " XP", true, body ->
 		{
 			statXpValue = addRow(body, "XP", XP_COLOR);
+			if (skill == Skill.THIEVING)
+			{
+				thievingRate = addRow(body, "All sources", XP_COLOR);
+				thievingRate.setToolTipText("Combined Thieving XP/hr, excluding breaks over one minute.");
+			}
 		});
 		content.add(xpCard);
 
@@ -441,10 +479,88 @@ class SkillingToolkitPanel extends PluginPanel
 		}
 	}
 
+	private void addSkillHelpers(JPanel content, Skill skill)
+	{
+		SkillingToolkitConfig config = plugin.resourceSettings();
+		JPanel options = new JPanel(new GridLayout(0, 1));
+		options.setBackground(CARD_BACKGROUND);
+		switch (skill)
+		{
+			case AGILITY:
+				resourceCheck(options, "Marks of Grace", "markGrace", config::markGrace,
+					"Highlight nearby Marks of Grace on the ground and minimap, with time left when known.");
+				break;
+			case THIEVING:
+				resourceCheck(options, "Coin pouch space", "coinPouchRoom", config::coinPouchRoom,
+					"Show room left in each coin pouch stack, using your Ardougne diary tier.");
+				break;
+			case RUNECRAFT:
+				resourceCheck(options, "Essence pouches", "essencePouches", config::essencePouches,
+					"Show stored essence on each pouch. Red with an exclamation mark means the pouch needs repair.");
+				break;
+			case COOKING:
+				resourceCheck(options, "Cooking ranges", "cookingRanges", config::cookingRanges,
+					"Highlight the closest nearby cooking range.");
+				resourceCheck(options, "Cooking fires", "cookingFires", config::cookingFires,
+					"Highlight the closest nearby cooking fire.");
+				resourceCheck(options, "Batch counter", "cookingBatch", config::cookingBatch,
+					"Estimate actions left from material use. Show Done briefly when supplies run out.");
+				break;
+			case HERBLORE:
+				resourceCheck(options, "Grimy herbs", "grimyHerbs", config::grimyHerbs,
+					"Outline unnoted grimy herbs in your inventory.");
+				resourceCheck(options, "Batch counter", "herbloreBatch", config::herbloreBatch,
+					"Estimate actions left from material use. Show Done briefly when supplies run out.");
+				break;
+			case FLETCHING:
+				resourceCheck(options, "Missing strings", "fletchingStrings", config::fletchingStrings,
+					"Mark unstrung bows or crossbows when you are out of matching strings.");
+				resourceCheck(options, "Batch counter", "fletchingBatch", config::fletchingBatch,
+					"Estimate actions left from material use. Show Done briefly when supplies run out.");
+				break;
+			case SMITHING:
+				resourceCheck(options, "Anvils", "smithingAnvils", config::smithingAnvils,
+					"Highlight the closest nearby anvil.");
+				resourceCheck(options, "Furnaces", "smithingFurnaces", config::smithingFurnaces,
+					"Highlight the closest nearby furnace. Shared with Crafting.");
+				resourceCheck(options, "Batch counter", "smithingBatch", config::smithingBatch,
+					"Estimate actions left from material use. Show Done briefly when supplies run out.");
+				break;
+			case CRAFTING:
+				resourceCheck(options, "Furnaces", "smithingFurnaces", config::smithingFurnaces,
+					"Highlight the closest nearby furnace. Shared with Crafting.");
+				resourceCheck(options, "Spinning wheels", "craftingWheels", config::craftingWheels,
+					"Highlight the closest nearby spinning wheel.");
+				resourceCheck(options, "Looms", "craftingLooms", config::craftingLooms,
+					"Highlight the closest nearby loom.");
+				resourceCheck(options, "Pottery tools", "craftingPottery", config::craftingPottery,
+					"Highlight the nearest pottery wheel and kiln.");
+				resourceCheck(options, "Batch counter", "craftingBatch", config::craftingBatch,
+					"Estimate actions left from material use. Show Done briefly when supplies run out.");
+				break;
+			case CONSTRUCTION:
+				resourceCheck(options, "Plank sack count", "plankSackCount", config::plankSackCount,
+					"Show all stored planks on your plank sack.");
+				resourceCheck(options, "Batch counter", "constructionBatch", config::constructionBatch,
+					"Estimate actions left from material use. Show Done briefly when supplies run out.");
+				break;
+			case FIREMAKING:
+				resourceCheck(options, "Wintertodt braziers", "wintertodtBraziers", config::wintertodtBraziers,
+					"Highlight unlit and broken braziers near you.");
+				resourceCheck(options, "Batch counter", "firemakingBatch", config::firemakingBatch,
+					"Estimate actions left from material use. Show Done briefly when supplies run out.");
+				break;
+			default:
+				return;
+		}
+		content.add(collapsibleCard("Skill helpers", true, body -> body.add(options)));
+		content.add(Box.createVerticalStrut(8));
+	}
+
 	private void addMiningPanel(JPanel content)
 	{
-		content.add(section("Mining"));
 		addPeriodControls(content);
+		addResourceControls(content, "Rock highlights", "miningTarget", MiningTarget.values(), plugin.resourceSettings()::miningTarget);
 
 		JPanel xpCard = collapsibleCard("Mining XP", true, body ->
 		{
@@ -457,44 +573,118 @@ class SkillingToolkitPanel extends PluginPanel
 		content.add(lootCard);
 	}
 
+	private <T extends Enum<T>> void addResourceControls(JPanel content, String title, String key, T[] options, Supplier<T> selected)
+	{
+		SkillingToolkitConfig config = plugin.resourceSettings();
+		content.add(collapsibleCard(title, true, body ->
+		{
+			JComboBox<T> choice = ToolkitControls.choice(options);
+			choice.setAlignmentX(CENTER_ALIGNMENT);
+			choice.setMaximumSize(new Dimension(Integer.MAX_VALUE, 28));
+			choice.setSelectedItem(selected.get());
+			choice.getAccessibleContext().setAccessibleName(title);
+			choice.setToolTipText("Choose what to highlight in the game world.");
+			choice.addActionListener(event ->
+			{
+				Object value = choice.getSelectedItem();
+				if (value != null && value != selected.get())
+				{
+					plugin.setResourceOption(key, value);
+				}
+			});
+			resourceControls.add(() ->
+			{
+				if (choice.getSelectedItem() != selected.get() && !choice.isPopupVisible())
+				{
+					choice.setSelectedItem(selected.get());
+				}
+			});
+			body.add(choice);
+			JPanel settings = new JPanel();
+			settings.setLayout(new BoxLayout(settings, BoxLayout.Y_AXIS));
+			settings.setBackground(CARD_BACKGROUND);
+			settings.setAlignmentX(CENTER_ALIGNMENT);
+			settings.setVisible(choice.getSelectedIndex() > 0);
+			if (selectedPanel.skill == Skill.FISHING)
+			{
+				resourceCheck(settings, "Spot moved warning", "fishingMoved", config::fishingMoved,
+					"Show a brief warning when your fishing spot disappears.");
+			}
+			else if (selectedPanel.skill == Skill.MINING)
+			{
+				resourceCheck(settings, "Rock timers", "miningTimers", config::miningTimers,
+					"Rock respawns and approximate time left on your Motherlode vein (~).");
+			}
+			else
+			{
+				resourceCheck(settings, "Tree timers", "woodcuttingTimers", config::woodcuttingTimers,
+					"Tree respawns and approximate time left while chopping (~).");
+			}
+			JButton more = ToolkitControls.button("Display options");
+			more.setForeground(MUTED_TEXT);
+			more.setBackground(CARD_BACKGROUND);
+			more.setMaximumSize(new Dimension(Integer.MAX_VALUE, 24));
+			more.setAlignmentX(CENTER_ALIGNMENT);
+			ToolkitControls.disclosure(more, false);
+			settings.add(more);
+			JPanel display = new JPanel(new GridLayout(0, 1));
+			display.setBackground(CARD_BACKGROUND);
+			display.setVisible(false);
+			more.addActionListener(event ->
+			{
+				display.setVisible(!display.isVisible());
+				ToolkitControls.disclosure(more, display.isVisible());
+			});
+			resourceCheck(display, "Nearest only", "nearestResourceOnly", config::nearestResourceOnly,
+				"One highlight per skill. Applies to fishing, mining and woodcutting.");
+			resourceCheck(display, "Item icons", "resourceIcons", config::resourceIcons,
+				"Show item icons for all resource highlights.");
+			resourceCheck(display, "Minimap dots", "resourceMinimap", config::resourceMinimap,
+				"Show all highlighted resources on the minimap.");
+			resourceCheck(display, "Full inventory warning", "gatheringFull", config::gatheringFull,
+				"Warn when your inventory fills during fishing, mining or woodcutting.");
+			if (selectedPanel.skill != Skill.FISHING)
+			{
+				resourceCheck(display, "Respawn highlight", "resourceReady", config::resourceReady,
+					"Mark timed rocks and trees in green for a moment when they return.");
+			}
+			settings.add(display);
+			resourceControls.add(() -> settings.setVisible(choice.getSelectedIndex() > 0));
+			body.add(settings);
+		}));
+		content.add(Box.createVerticalStrut(8));
+	}
+
+	private void resourceCheck(JPanel parent, String label, String key, BooleanSupplier selected, String tooltip)
+	{
+		JCheckBox check = ToolkitControls.toggle(label, selected.getAsBoolean());
+		check.setMaximumSize(new Dimension(Integer.MAX_VALUE, 26));
+		check.setAlignmentX(CENTER_ALIGNMENT);
+		check.setBackground(CARD_BACKGROUND);
+		check.setToolTipText(tooltip);
+		check.addActionListener(event -> plugin.setResourceOption(key, check.isSelected()));
+		resourceControls.add(() -> check.setSelected(selected.getAsBoolean()));
+		parent.add(check);
+	}
+
 	private void addPeriodControls(JPanel content)
 	{
-		JPanel periodPanel = new JPanel();
-		periodPanel.setLayout(new BoxLayout(periodPanel, BoxLayout.Y_AXIS));
+		JPanel periodPanel = new JPanel(new GridLayout(1, 5, 1, 0));
 		periodPanel.setBackground(ColorScheme.DARK_GRAY_COLOR);
-		periodPanel.setMaximumSize(new Dimension(Integer.MAX_VALUE, 104));
-		periodPanel.add(periodButtonRow(SkillingToolkitStatsPeriod.DAY, SkillingToolkitStatsPeriod.WEEK));
-		periodPanel.add(Box.createVerticalStrut(4));
-		periodPanel.add(periodButtonRow(SkillingToolkitStatsPeriod.MONTH, SkillingToolkitStatsPeriod.YEAR));
-		periodPanel.add(Box.createVerticalStrut(4));
-		periodPanel.add(singlePeriodButtonRow(SkillingToolkitStatsPeriod.ALL_TIME));
+		periodPanel.setMaximumSize(new Dimension(Integer.MAX_VALUE, 26));
+		for (SkillingToolkitStatsPeriod period : SkillingToolkitStatsPeriod.values())
+		{
+			periodPanel.add(periodButton(period));
+		}
 		content.add(periodPanel);
 		content.add(Box.createVerticalStrut(8));
 	}
 
-	private JPanel periodButtonRow(SkillingToolkitStatsPeriod leftPeriod, SkillingToolkitStatsPeriod rightPeriod)
-	{
-		JPanel row = new JPanel(new GridLayout(1, 2, 4, 0));
-		row.setBackground(ColorScheme.DARK_GRAY_COLOR);
-		row.setMaximumSize(new Dimension(Integer.MAX_VALUE, 32));
-		row.add(periodButton(leftPeriod));
-		row.add(periodButton(rightPeriod));
-		return row;
-	}
-
-	private JPanel singlePeriodButtonRow(SkillingToolkitStatsPeriod period)
-	{
-		JPanel row = new JPanel(new GridLayout(1, 1));
-		row.setBackground(ColorScheme.DARK_GRAY_COLOR);
-		row.setMaximumSize(new Dimension(Integer.MAX_VALUE, 32));
-		row.add(periodButton(period));
-		return row;
-	}
-
 	private JButton periodButton(SkillingToolkitStatsPeriod period)
 	{
-		JButton button = new JButton(period.getDisplayName());
-		button.setFocusable(false);
+		JButton button = ToolkitControls.button(period == SkillingToolkitStatsPeriod.ALL_TIME ? "All" : period.getDisplayName());
+		button.setBorder(BorderFactory.createEmptyBorder(5, 0, 5, 0));
+		button.setToolTipText(period.getDisplayName());
 		button.addActionListener(e ->
 		{
 			selectedPeriod = period;
@@ -564,8 +754,37 @@ class SkillingToolkitPanel extends PluginPanel
 			JLabel profit = showProfit ? addRow(body, "Profit", PROFIT_COLOR) : null;
 			JLabel readyIn = type == FarmingActivityType.HERBS ? addRow(body, "Ready in", ACTION_COLOR) : null;
 			addDivider(body);
-			JLabel avgHarvested = addRow(body, "Avg " + harvestLabel.toLowerCase(Locale.ENGLISH), XP_COLOR);
-			farmingStatLabels.put(type, new FarmingStatsLabels(runs, seeds, seedCost, harvested, harvestValue, profit, readyIn, avgHarvested));
+			JLabel avgHarvested = addRow(body, harvestLabel + " per run", XP_COLOR);
+			avgHarvested.setToolTipText("Total harvested divided by runs in the selected period.");
+			JPanel controls = new JPanel();
+			controls.setLayout(new BoxLayout(controls, BoxLayout.X_AXIS));
+			controls.setBackground(CARD_BACKGROUND);
+			controls.setAlignmentX(CENTER_ALIGNMENT);
+			controls.setMaximumSize(new Dimension(Integer.MAX_VALUE, 26));
+			JButton start = secondaryButton("Start run");
+			JButton end = secondaryButton("End run");
+			start.setMargin(new java.awt.Insets(2, 2, 2, 2));
+			end.setMargin(new java.awt.Insets(2, 2, 2, 2));
+			start.setMaximumSize(new Dimension(Integer.MAX_VALUE, 24));
+			end.setMaximumSize(new Dimension(Integer.MAX_VALUE, 24));
+			start.setToolTipText("Keep this run open across breaks. The first patch counts the run.");
+			end.setToolTipText("Finish grouping patches. The next patch starts a new run automatically.");
+			start.addActionListener(e ->
+			{
+				plugin.farmingRun(type).keepOpen(System.currentTimeMillis());
+				refresh();
+			});
+			end.addActionListener(e ->
+			{
+				plugin.farmingRun(type).end();
+				refresh();
+			});
+			controls.add(start);
+			controls.add(Box.createHorizontalStrut(4));
+			controls.add(end);
+			body.add(Box.createVerticalStrut(4));
+			body.add(controls);
+			farmingStatLabels.put(type, new FarmingStatsLabels(runs, seeds, seedCost, harvested, harvestValue, profit, readyIn, avgHarvested, start, end));
 		});
 	}
 
@@ -587,9 +806,11 @@ class SkillingToolkitPanel extends PluginPanel
 
 		activityStatsBody.removeAll();
 		List<ProcessedItemStats> items = stats.getActivityStats(skill);
-		if (items.isEmpty())
+		boolean thieving = skill == Skill.THIEVING;
+		ProcessedItemStats source = thieving ? stats.getCurrentTheftStats() : null;
+		if (source == null && items.isEmpty())
 		{
-			JLabel empty = new JLabel("Process items to start tracking", SwingConstants.CENTER);
+			JLabel empty = new JLabel(thieving ? "No thefts yet" : skill == Skill.FISHING ? "No catches yet" : "No activity yet", SwingConstants.CENTER);
 			empty.setForeground(MUTED_TEXT);
 			empty.setBorder(BorderFactory.createEmptyBorder(5, 0, 1, 0));
 			activityStatsBody.add(centeredRow(empty, CARD_BACKGROUND));
@@ -598,10 +819,16 @@ class SkillingToolkitPanel extends PluginPanel
 			return;
 		}
 
-		ProcessedItemStats current = items.get(0);
-		JLabel item = addRow(activityStatsBody, "Item", XP_COLOR);
-		item.setText(formatActivityItemName(current.getItemId(), 22));
-		JLabel processed = addRow(activityStatsBody, "Processed", XP_COLOR);
+		ProcessedItemStats current = source == null ? items.get(0) : source;
+		if (source != null)
+		{
+			items.removeIf(entry -> !source.getActivityName().equals(entry.getActivityName()));
+		}
+		JLabel item = addRow(activityStatsBody, source != null ? "Source" : "Item", XP_COLOR);
+		String name = source == null ? plugin.getStatsItemName(current.getItemId()) : source.getActivityName();
+		item.setText(shorten(name, 19));
+		item.setToolTipText(name);
+		JLabel processed = addRow(activityStatsBody, source != null ? "Actions" : "Processed", XP_COLOR);
 		processed.setText(formatCount(current.getProcessed()));
 		JLabel xp = addRow(activityStatsBody, "XP", XP_COLOR);
 		xp.setText(formatXp(current.getXp()));
@@ -617,7 +844,7 @@ class SkillingToolkitPanel extends PluginPanel
 		gpPerXp.setText(formatGpPerXp(current));
 
 		addDivider(activityStatsBody);
-		JLabel recent = new JLabel("Recent items", SwingConstants.CENTER);
+		JLabel recent = new JLabel(items.isEmpty() ? "No loot recorded" : "Recent items", SwingConstants.CENTER);
 		recent.setForeground(MUTED_TEXT);
 		recent.setBorder(BorderFactory.createEmptyBorder(0, 0, 2, 0));
 		activityStatsBody.add(centeredRow(recent, CARD_BACKGROUND));
@@ -625,8 +852,8 @@ class SkillingToolkitPanel extends PluginPanel
 		for (int index = 0; index < limit; index++)
 		{
 			ProcessedItemStats recentItem = items.get(index);
-			JLabel recentValue = addRow(activityStatsBody, formatActivityItemName(recentItem.getItemId(), 18), recentItem.getProfit() >= 0 ? PROFIT_COLOR : COST_COLOR);
-			recentValue.setText(formatActivitySummary(recentItem));
+			JLabel recentValue = addRow(activityStatsBody, plugin.getStatsItemName(recentItem.getItemId()), recentItem.getProfit() >= 0 ? PROFIT_COLOR : COST_COLOR);
+			recentValue.setText(source == null ? formatActivitySummary(recentItem) : formatCount(recentItem.getProcessed()) + " | " + formatGp(recentItem.getOutputValue()));
 		}
 
 		activityStatsBody.revalidate();
@@ -654,14 +881,14 @@ class SkillingToolkitPanel extends PluginPanel
 
 		if (items.isEmpty())
 		{
-			JLabel empty = new JLabel("Mine ores or collect Motherlode rewards", SwingConstants.CENTER);
+			JLabel empty = new JLabel("No mining loot yet", SwingConstants.CENTER);
 			empty.setForeground(MUTED_TEXT);
 			empty.setBorder(BorderFactory.createEmptyBorder(5, 0, 1, 0));
 			miningLootBody.add(centeredRow(empty, CARD_BACKGROUND));
 		}
 		else
 		{
-			JPanel grid = new JPanel(new GridLayout(0, 2, 4, 4));
+			JPanel grid = new JPanel(new GridLayout(0, 1, 4, 4));
 			grid.setBackground(CARD_BACKGROUND);
 			for (ProcessedItemStats item : items)
 			{
@@ -700,17 +927,12 @@ class SkillingToolkitPanel extends PluginPanel
 
 	private JButton secondaryButton(String text)
 	{
-		JButton button = new JButton(text);
-		button.setFocusable(false);
-		button.setBackground(ColorScheme.DARKER_GRAY_COLOR);
-		button.setForeground(Color.WHITE);
-		return button;
+		return ToolkitControls.button(text);
 	}
 
 	private void addQuickToggle(JPanel parent, String label, String tooltip, BooleanSupplier isEnabled, Consumer<Boolean> setEnabled)
 	{
-		JButton button = new JButton();
-		button.setFocusable(false);
+		JButton button = ToolkitControls.button("");
 		button.setToolTipText(tooltip);
 		QuickToggle toggle = new QuickToggle(label, isEnabled, setEnabled, button);
 		button.addMouseListener(new MouseAdapter()
@@ -766,9 +988,7 @@ class SkillingToolkitPanel extends PluginPanel
 		card.setAlignmentX(CENTER_ALIGNMENT);
 		card.setMaximumSize(new Dimension(Integer.MAX_VALUE, Integer.MAX_VALUE));
 
-		JButton header = new JButton();
-		header.setFocusable(false);
-		header.setHorizontalAlignment(SwingConstants.CENTER);
+		JButton header = ToolkitControls.button(title);
 		header.setFont(FontManager.getRunescapeBoldFont());
 		header.setForeground(ColorScheme.BRAND_ORANGE);
 		header.setBackground(ColorScheme.DARKER_GRAY_COLOR);
@@ -791,12 +1011,12 @@ class SkillingToolkitPanel extends PluginPanel
 		buildBody.accept(body);
 		body.setVisible(initiallyExpanded);
 
-		updateCollapsibleHeader(header, title, initiallyExpanded);
+		ToolkitControls.disclosure(header, initiallyExpanded);
 		header.addActionListener(e ->
 		{
 			boolean expanded = !body.isVisible();
 			body.setVisible(expanded);
-			updateCollapsibleHeader(header, title, expanded);
+			ToolkitControls.disclosure(header, expanded);
 			card.revalidate();
 			card.repaint();
 		});
@@ -804,25 +1024,6 @@ class SkillingToolkitPanel extends PluginPanel
 		card.add(headerRow);
 		card.add(body);
 		return card;
-	}
-
-	private void updateCollapsibleHeader(JButton header, String title, boolean expanded)
-	{
-		header.setText((expanded ? "[-] " : "[+] ") + title);
-	}
-
-	private JPanel section(String text)
-	{
-		return section(text, ColorScheme.DARK_GRAY_COLOR);
-	}
-
-	private JPanel section(String text, Color background)
-	{
-		JLabel label = new JLabel(text, SwingConstants.CENTER);
-		label.setForeground(ColorScheme.BRAND_ORANGE);
-		label.setFont(FontManager.getRunescapeBoldFont());
-		label.setBorder(BorderFactory.createEmptyBorder(7, 0, 3, 0));
-		return centeredRow(label, background);
 	}
 
 	private JLabel addRow(JPanel parent, String labelText, Color valueColor)
@@ -838,7 +1039,8 @@ class SkillingToolkitPanel extends PluginPanel
 		value.setForeground(valueColor);
 		value.setFont(FontManager.getDefaultBoldFont());
 
-		row.add(label, BorderLayout.WEST);
+		label.setToolTipText(labelText);
+		row.add(label, BorderLayout.CENTER);
 		row.add(value, BorderLayout.EAST);
 		parent.add(row);
 		return value;
@@ -951,11 +1153,6 @@ class SkillingToolkitPanel extends PluginPanel
 		return formatGp(Math.round((double) total / runs));
 	}
 
-	private String formatActivityItemName(int itemId, int maxLength)
-	{
-		return shorten(plugin.getStatsItemName(itemId), maxLength);
-	}
-
 	private String formatActivitySummary(ProcessedItemStats item)
 	{
 		return formatCount(item.getProcessed()) + " | " + formatXp(item.getXp());
@@ -963,7 +1160,7 @@ class SkillingToolkitPanel extends PluginPanel
 
 	private String formatXpPerHour(ProcessedItemStats item)
 	{
-		long durationMillis = item.getDurationMillis();
+		long durationMillis = item == null ? 0L : item.getDurationMillis();
 		if (durationMillis < 10_000L || item.getXp() <= 0)
 		{
 			return "-";
@@ -1029,7 +1226,7 @@ class SkillingToolkitPanel extends PluginPanel
 		double absolute = Math.abs(gpPerXp);
 		String number = absolute >= 100D
 			? String.format(Locale.ENGLISH, "%.0f", gpPerXp)
-			: String.format(Locale.ENGLISH, "%.1f", gpPerXp);
+			: String.format(Locale.ENGLISH, absolute < 0.1D ? "%.3f" : "%.1f", gpPerXp);
 		return prefix + number + " gp/xp";
 	}
 
@@ -1116,6 +1313,8 @@ class SkillingToolkitPanel extends PluginPanel
 		private final JLabel profit;
 		private final JLabel readyIn;
 		private final JLabel avgHarvested;
+		private final JButton start;
+		private final JButton end;
 
 		private FarmingStatsLabels(
 			JLabel runs,
@@ -1125,7 +1324,9 @@ class SkillingToolkitPanel extends PluginPanel
 			JLabel harvestValue,
 			JLabel profit,
 			JLabel readyIn,
-			JLabel avgHarvested)
+			JLabel avgHarvested,
+			JButton start,
+			JButton end)
 		{
 			this.runs = runs;
 			this.seeds = seeds;
@@ -1135,6 +1336,8 @@ class SkillingToolkitPanel extends PluginPanel
 			this.profit = profit;
 			this.readyIn = readyIn;
 			this.avgHarvested = avgHarvested;
+			this.start = start;
+			this.end = end;
 		}
 	}
 }

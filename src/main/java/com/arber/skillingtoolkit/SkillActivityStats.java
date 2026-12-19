@@ -9,26 +9,27 @@ final class SkillActivityStats
 {
 	private static final int MAX_TRACKED_ITEMS = 12;
 
-	private final Map<Integer, ProcessedItemStats> items = new HashMap<>();
+	private final Map<String, ProcessedItemStats> items = new HashMap<>();
 
 	SkillActivityStats copy()
 	{
 		SkillActivityStats copy = new SkillActivityStats();
-		for (Map.Entry<Integer, ProcessedItemStats> entry : items.entrySet())
+		for (Map.Entry<String, ProcessedItemStats> entry : items.entrySet())
 		{
 			copy.items.put(entry.getKey(), entry.getValue().copy());
 		}
 		return copy;
 	}
 
-	void add(int itemId, long processed, long xp, long inputCost, long outputValue, long nowMillis)
+	void add(int itemId, long processed, long xp, long inputCost, long outputValue, long nowMillis, String activityName)
 	{
 		if (itemId <= 0 || (processed <= 0 && xp <= 0 && inputCost <= 0 && outputValue <= 0))
 		{
 			return;
 		}
 
-		items.computeIfAbsent(itemId, ProcessedItemStats::new)
+		String normalizedActivityName = ProcessedItemStats.normalizeActivityName(activityName);
+		items.computeIfAbsent(activityKey(itemId, normalizedActivityName), ignored -> new ProcessedItemStats(itemId, normalizedActivityName))
 			.add(processed, xp, inputCost, outputValue, nowMillis);
 		trimOldItems();
 	}
@@ -88,7 +89,7 @@ final class SkillActivityStats
 			ProcessedItemStats stats = ProcessedItemStats.deserialize(itemValue);
 			if (stats != null)
 			{
-				items.put(stats.getItemId(), stats);
+				items.put(activityKey(stats.getItemId(), stats.getActivityName()), stats);
 			}
 		}
 		trimOldItems();
@@ -104,7 +105,12 @@ final class SkillActivityStats
 		List<ProcessedItemStats> sorted = getItemsByRecent();
 		for (int index = MAX_TRACKED_ITEMS; index < sorted.size(); index++)
 		{
-			items.remove(sorted.get(index).getItemId());
+			items.remove(activityKey(sorted.get(index).getItemId(), sorted.get(index).getActivityName()));
 		}
+	}
+
+	private static String activityKey(int itemId, String activityName)
+	{
+		return itemId + ":" + activityName;
 	}
 }
