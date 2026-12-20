@@ -23,7 +23,9 @@ class SkillingToolkitStats
 	private final Map<String, ProcessedItemStats> thieving = new LinkedHashMap<>();
 	private String currentSource;
 	private static final String ALL_SOURCES = "All sources";
+	private static final int THIEVING_TRACKED_ITEMS = 60;
 	private final EnumMap<FarmingActivityType, FarmingActivityStats> farmingStatsByType = new EnumMap<>(FarmingActivityType.class);
+	private final EnumMap<StatCounter, Long> counters = new EnumMap<>(StatCounter.class);
 
 	SkillingToolkitStats(String periodId)
 	{
@@ -31,7 +33,9 @@ class SkillingToolkitStats
 		for (Skill skill : SkillingToolkitPlugin.SKILLING_TRACKER_SKILLS)
 		{
 			xpBySkill.put(skill, 0L);
-			activityStatsBySkill.put(skill, new SkillActivityStats());
+			// Two stalls already give more item types than the default list holds.
+			activityStatsBySkill.put(skill, skill == Skill.THIEVING
+				? new SkillActivityStats(THIEVING_TRACKED_ITEMS) : new SkillActivityStats());
 		}
 		for (FarmingActivityType type : FarmingActivityType.values())
 		{
@@ -84,6 +88,9 @@ class SkillingToolkitStats
 				case "xp":
 					stats.parseXp(parts[1]);
 					break;
+				case "counters":
+					stats.parseCounters(parts[1]);
+					break;
 				case "activities":
 					stats.parseActivityStats(parts[1]);
 					break;
@@ -128,6 +135,7 @@ class SkillingToolkitStats
 		copy.birdhouseNestValue = birdhouseNestValue;
 		copy.birdhouseXp = birdhouseXp;
 		copy.xpBySkill.putAll(xpBySkill);
+		copy.counters.putAll(counters);
 		thieving.forEach((name, total) -> copy.thieving.put(name, total.copy()));
 		copy.currentSource = currentSource;
 		for (Map.Entry<Skill, SkillActivityStats> entry : activityStatsBySkill.entrySet())
@@ -141,7 +149,7 @@ class SkillingToolkitStats
 		return copy;
 	}
 
-	String serialize()
+	synchronized String serialize()
 	{
 		StringBuilder xp = new StringBuilder();
 		for (Map.Entry<Skill, Long> entry : xpBySkill.entrySet())
@@ -165,7 +173,56 @@ class SkillingToolkitStats
 			+ serializeFarmingStats()
 			+ ";xp=" + xp
 			+ serializeActivityStats()
-			+ serializeThieving();
+			+ serializeThieving()
+			+ serializeCounters();
+	}
+
+	private String serializeCounters()
+	{
+		if (counters.isEmpty())
+		{
+			return "";
+		}
+		java.util.StringJoiner rows = new java.util.StringJoiner(",", ";counters=", "");
+		counters.forEach((counter, value) -> rows.add(counter.name() + ":" + value));
+		return rows.toString();
+	}
+
+	private void parseCounters(String value)
+	{
+		for (String row : value.split(","))
+		{
+			String[] parts = row.split(":", 2);
+			if (parts.length != 2)
+			{
+				continue;
+			}
+			try
+			{
+				long total = parseLong(parts[1]);
+				if (total > 0)
+				{
+					counters.put(StatCounter.valueOf(parts[0]), total);
+				}
+			}
+			catch (IllegalArgumentException ignored)
+			{
+				// A counter from a newer version.
+			}
+		}
+	}
+
+	synchronized void addCounter(StatCounter counter, long amount)
+	{
+		if (amount > 0)
+		{
+			counters.merge(counter, amount, Long::sum);
+		}
+	}
+
+	synchronized long getCounter(StatCounter counter)
+	{
+		return counters.getOrDefault(counter, 0L);
 	}
 
 	private String serializeThieving()
@@ -184,7 +241,7 @@ class SkillingToolkitStats
 		return periodId;
 	}
 
-	void addXp(Skill skill, long xp)
+	synchronized void addXp(Skill skill, long xp)
 	{
 		if (xpBySkill.containsKey(skill))
 		{
@@ -192,7 +249,7 @@ class SkillingToolkitStats
 		}
 	}
 
-	boolean importLegacyTrackers(String saved, long profit, long cost, long actionCount, Map<Skill, Long> xp)
+	synchronized boolean importLegacyTrackers(String saved, long profit, long cost, long actionCount, Map<Skill, Long> xp)
 	{
 		// A persisted zero is intentional. Only migrate chat trackers on the first upgrade.
 		if (!"all".equals(periodId) || (saved != null && !saved.isBlank()))
@@ -206,28 +263,28 @@ class SkillingToolkitStats
 		return true;
 	}
 
-	void addProfit(long value)
+	synchronized void addProfit(long value)
 	{
 		profitValue += Math.max(0L, value);
 	}
 
-	void addCost(long value)
+	synchronized void addCost(long value)
 	{
 		costValue += Math.max(0L, value);
 	}
 
-	void resetGp()
+	synchronized void resetGp()
 	{
 		profitValue = 0L;
 		costValue = 0L;
 	}
 
-	void addAction()
+	synchronized void addAction()
 	{
 		actions++;
 	}
 
-	void addBirdhouseLoot(long nests, long nestValue, boolean countRun)
+	synchronized void addBirdhouseLoot(long nests, long nestValue, boolean countRun)
 	{
 		if (countRun || (birdhouseRuns == 0 && nests > 0))
 		{
@@ -238,12 +295,12 @@ class SkillingToolkitStats
 		birdhouseNestValue += Math.max(0L, nestValue);
 	}
 
-	void addBirdhouseXp(long xp)
+	synchronized void addBirdhouseXp(long xp)
 	{
 		birdhouseXp += Math.max(0L, xp);
 	}
 
-	void addFarmingActivity(FarmingActivityType type, long seedsUsed, long seedCost, long harvested, long harvestValue, boolean countRun)
+	synchronized void addFarmingActivity(FarmingActivityType type, long seedsUsed, long seedCost, long harvested, long harvestValue, boolean countRun)
 	{
 		FarmingActivityStats stats = farmingStatsByType.get(type);
 		// A run spanning midnight must also count in the new period, not twice in the week.
@@ -251,7 +308,7 @@ class SkillingToolkitStats
 			countRun || (stats.getRuns() == 0 && (seedsUsed > 0 || harvested > 0)));
 	}
 
-	void addActivity(Skill skill, int itemId, long processed, long xp, long inputCost, long outputValue, long nowMillis)
+	synchronized void addActivity(Skill skill, int itemId, long processed, long xp, long inputCost, long outputValue, long nowMillis)
 	{
 		addActivity(skill, itemId, processed, xp, inputCost, outputValue, nowMillis, "");
 	}
@@ -370,11 +427,7 @@ class SkillingToolkitStats
 	synchronized void recordTheft(String source, long xp, long now)
 	{
 		thieving.computeIfAbsent(ALL_SOURCES, key -> new ProcessedItemStats(0, key)).add(1, xp, 0, 0, now);
-		currentSource = ProcessedItemStats.normalizeActivityName(source);
-		if (currentSource.isBlank() || ALL_SOURCES.equals(currentSource))
-		{
-			currentSource = "Thieving";
-		}
+		currentSource = sourceName(source);
 		// Insertion order also preserves the most recent source across restarts.
 		ProcessedItemStats total = thieving.remove(currentSource);
 		if (total == null)
@@ -387,10 +440,15 @@ class SkillingToolkitStats
 
 	synchronized void recordTheftLoot(String source, Map<Integer, Long> quantities, Map<Integer, Long> values, long cost, long now)
 	{
+		// Loot is stored under the same cleaned name as its theft.
+		source = sourceName(source);
 		ProcessedItemStats total = thieving.get(source);
 		if (total == null)
 		{
-			return;
+			// The theft itself was counted in the period that just ended.
+			total = new ProcessedItemStats(0, source);
+			thieving.put(source, total);
+			currentSource = source;
 		}
 		long output = 0;
 		for (Map.Entry<Integer, Long> loot : quantities.entrySet())
@@ -400,7 +458,13 @@ class SkillingToolkitStats
 			addActivity(Skill.THIEVING, loot.getKey(), loot.getValue(), 0, 0, value, now, source);
 		}
 		total.addValues(cost, output);
-		thieving.get(ALL_SOURCES).addValues(cost, output);
+		thieving.computeIfAbsent(ALL_SOURCES, key -> new ProcessedItemStats(0, key)).addValues(cost, output);
+	}
+
+	private static String sourceName(String source)
+	{
+		String name = ProcessedItemStats.normalizeActivityName(source);
+		return name.isBlank() || ALL_SOURCES.equals(name) ? "Thieving" : name;
 	}
 
 	ProcessedItemStats getCurrentTheftStats()

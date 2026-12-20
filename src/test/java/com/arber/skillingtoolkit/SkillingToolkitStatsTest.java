@@ -7,6 +7,7 @@ import net.runelite.api.Skill;
 import org.junit.Test;
 
 import static org.junit.Assert.assertEquals;
+import static org.junit.Assert.assertFalse;
 
 public class SkillingToolkitStatsTest
 {
@@ -103,10 +104,68 @@ public class SkillingToolkitStatsTest
 			stats.recordTheftLoot("Guard", Map.of(i, 1L), Map.of(i, 10L), 0, i * 1_000);
 		}
 		stats.recordTheft("Guard", 100, 300_000);
-		assertEquals(12, stats.getActivityStats(Skill.THIEVING).size());
+		assertEquals(20, stats.getActivityStats(Skill.THIEVING).size());
 		assertEquals(2100, stats.getCurrentTheftStats().getXp());
 		assertEquals(200, stats.getCurrentTheftStats().getProfit());
 		assertEquals(19_000, stats.getCurrentTheftStats().getDurationMillis());
+	}
+
+	@Test
+	public void twoStallsKeepEveryItemTotal()
+	{
+		SkillingToolkitStats stats = new SkillingToolkitStats("all");
+		for (int round = 1; round <= 3; round++)
+		{
+			for (int item = 1; item <= 16; item++)
+			{
+				String stall = item <= 6 ? "Cannonball stall" : "Ore stall";
+				long now = round * 100_000L + item * 1_000L;
+				stats.recordTheft(stall, 100, now);
+				stats.recordTheftLoot(stall, Map.of(item, 1L), Map.of(item, 10L), 0, now);
+			}
+		}
+		List<ProcessedItemStats> items = SkillingToolkitStats.deserialize(stats.serialize(), "all").getActivityStats(Skill.THIEVING);
+		assertEquals(16, items.size());
+		for (ProcessedItemStats item : items)
+		{
+			assertEquals(3, item.getProcessed());
+		}
+		for (int item = 17; item <= 50; item++)
+		{
+			stats.recordTheft("Ore stall", 100, 400_000L + item * 1_000L);
+			stats.recordTheftLoot("Ore stall", Map.of(item, 1L), Map.of(item, 10L), 0, 400_000L + item * 1_000L);
+		}
+		assertEquals(50, stats.getActivityStats(Skill.THIEVING).size());
+		for (int item = 51; item <= 80; item++)
+		{
+			stats.recordTheftLoot("Ore stall", Map.of(item, 1L), Map.of(item, 10L), 0, 500_000L + item * 1_000L);
+		}
+		assertEquals(60, stats.getActivityStats(Skill.THIEVING).size());
+		for (int item = 1; item <= 40; item++)
+		{
+			stats.addActivity(Skill.MINING, item, 1, 10, 0, 5, item * 1_000L);
+		}
+		assertEquals(30, stats.getActivityStats(Skill.MINING).size());
+	}
+
+	@Test
+	public void countersAndSailingXpSurviveASaveAndOlderSavesStillLoad()
+	{
+		SkillingToolkitStats stats = new SkillingToolkitStats("all");
+		String before = stats.serialize();
+		assertFalse(before.contains("counters"));
+		stats.addXp(Skill.SAILING, 450);
+		stats.addCounter(StatCounter.AGILITY_LAPS, 3);
+		stats.addCounter(StatCounter.COOKING_BURNT, 2);
+		stats.addCounter(StatCounter.COOKING_BURNT, 0);
+		SkillingToolkitStats loaded = SkillingToolkitStats.deserialize(
+			stats.serialize().replace("AGILITY_LAPS:3", "AGILITY_LAPS:3,FUTURE_COUNTER:9"), "all");
+		assertEquals(450, loaded.getXp(Skill.SAILING));
+		assertEquals(Skill.SAILING, loaded.getTopSkill());
+		assertEquals(3, loaded.getCounter(StatCounter.AGILITY_LAPS));
+		assertEquals(2, loaded.copy().getCounter(StatCounter.COOKING_BURNT));
+		assertEquals(0, loaded.getCounter(StatCounter.SAILS_TRIMMED));
+		assertEquals(0, SkillingToolkitStats.deserialize(before, "all").getCounter(StatCounter.AGILITY_LAPS));
 	}
 
 	@Test

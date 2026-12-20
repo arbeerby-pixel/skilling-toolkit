@@ -70,9 +70,11 @@ import net.runelite.api.gameval.InterfaceID;
 import net.runelite.api.gameval.VarbitID;
 import net.runelite.api.widgets.ComponentID;
 import net.runelite.api.widgets.Widget;
+import net.runelite.client.Notifier;
 import net.runelite.client.callback.ClientThread;
 import net.runelite.client.config.ConfigManager;
 import net.runelite.client.eventbus.Subscribe;
+import net.runelite.client.events.ClientShutdown;
 import net.runelite.client.events.ConfigChanged;
 import net.runelite.client.externalplugins.ExternalPluginManager;
 import net.runelite.client.externalplugins.PluginHubManifest;
@@ -107,10 +109,21 @@ public class SkillingToolkitPlugin extends Plugin
 	private static final int INVENTORY_SIZE = 28;
 	private static final int INVENTORY_TRACKER_IGNORE_TICKS = 10;
 	private static final int STORAGE_INVENTORY_TRACKER_IGNORE_TICKS = 35;
+	/** The long guard covers the walk to a bank; once its interface has closed, late updates need only this. */
+	private static final int STORAGE_CLOSED_IGNORE_TICKS = 3;
+	/** A patch can be a long walk away; the estimate waits this long for the first herb. */
+	private static final int SACK_HARVEST_WAIT_TICKS = 150;
 	private static final int IGNORED_INVENTORY_RETURN_TICKS = 12;
 	private static final int PENDING_INVENTORY_VALUE_TICKS = 8;
 	private static final int PENDING_PROCESSING_ACTIVITY_TICKS = 4;
 	private static final int THIEVING_SOURCE_TICK_WINDOW = 12;
+	private static final int SKILL_ALERT_TICKS = 8;
+	/** Statistics are written to the config at most this often while you train. */
+	private static final int STATS_SAVE_TICKS = 10;
+	private static final String CLUE_GEODE = "Clue geode";
+	private static final String CLUE_BOTTLE = "Clue bottle";
+	private static final int CLUE_DROP_XP_TICKS = 10;
+	private static final Color SKILL_ALERT_COLOR = new Color(255, 202, 76);
 	private static final int ITEM_NAME_LOAD_ATTEMPTS = 20;
 	private static final String ITEM_NAME_LOADING_TEXT = "Loading...";
 	private static final int PENDING_HERB_CLEANING_TICKS = 4;
@@ -184,6 +197,8 @@ public class SkillingToolkitPlugin extends Plugin
 	private static final DateTimeFormatter TRADE_CLOCK_FORMATTER = DateTimeFormatter.ofPattern("HH:mm");
 	private static final int PATCH_TIMER_INTERACTION_TICK_WINDOW = 12;
 	private static final int FARMING_STATS_INTERACTION_TICK_WINDOW = 150;
+	// Covers a long walk and the seed choice; the patch change still has to confirm the planting.
+	private static final int PENDING_PLANTING_TICKS = 50;
 	private static final int ANIMA_PATCH_VARBIT = 7911;
 	private static final int ANIMA_STAGE_COUNT = 9;
 	private static final int ANIMA_STAGE_MINUTES = 640;
@@ -209,6 +224,7 @@ public class SkillingToolkitPlugin extends Plugin
 	private static final Pattern CLEAR_MUSHROOM = Pattern.compile("you pick a bittercap mushroom.*");
 	private static final int BIRDHOUSE_INTERACTION_TICK_WINDOW = 150;
 	private static final int BIRDHOUSE_XP_INTERACTION_TICK_WINDOW = 12;
+	private static final int BIRDHOUSE_XP_DISTANCE = 5;
 	private static final int TRACKED_BIRDHOUSE_NORMALIZE_DISTANCE = 4;
 	private static final long BIRDHOUSE_DURATION_MILLIS = 50L * 60_000L;
 	private static final long HERB_RUN_DURATION_MILLIS = 80L * 60_000L;
@@ -232,13 +248,13 @@ public class SkillingToolkitPlugin extends Plugin
 		ItemID.UNCUT_RUBY,
 		ItemID.UNCUT_DIAMOND);
 	private static final String[] UPDATE_SCROLL_NOTES = {
-		"Choose a skill in the new compact sidebar to turn on its helpers.",
-		"Highlight fishing spots, trees and rocks. Blue clocks show respawns; ~ indicates an estimate.",
-		"Find nearby workstations, Marks of Grace and broken or unlit Wintertodt braziers.",
-		"Check pouch contents, coin pouch space and plank sack totals in your inventory.",
-		"Batch counters estimate actions left and show when a batch stops or finishes.",
-		"Keep farming runs open across breaks and spot dead or diseased crops.",
-		"Thieving now groups loot by source and combines XP rates across targets."
+		"Sailing panel: shipwrecks, sail trims, encounters, boat health.",
+		"Every skill shows time, XP and actions to your next level.",
+		"The overview lists the skills closest to their next level.",
+		"Agility lap times, cooking burn rate and pickpocket rate.",
+		"Motherlode sack card with an optional sack full warning.",
+		"Optional herb run and birdhouse ready notifications.",
+		"Tracking fixes for herb sacks, seed boxes and birdhouses."
 	};
 
 	private static final int[] CHAT_TAB_TRACKER_SLOT_COMPONENTS = {
@@ -270,6 +286,7 @@ public class SkillingToolkitPlugin extends Plugin
 		Skill.HUNTER,
 		Skill.MINING,
 		Skill.RUNECRAFT,
+		Skill.SAILING,
 		Skill.SMITHING,
 		Skill.THIEVING,
 		Skill.WOODCUTTING
@@ -545,6 +562,29 @@ public class SkillingToolkitPlugin extends Plugin
 	private final Set<WorldPoint> activeProtectableFarmingPatches = new HashSet<>();
 	private final ResourceHighlights resources = new ResourceHighlights();
 	private final ProductionBatch production = new ProductionBatch();
+	private final SailingHelper sailing = new SailingHelper();
+	private final AgilityLaps agilityLaps = new AgilityLaps();
+	private final EnumMap<Skill, SkillProgress> skillProgress = new EnumMap<>(Skill.class);
+	{
+		for (Skill skill : SKILLING_TRACKER_SKILLS)
+		{
+			skillProgress.put(skill, new SkillProgress());
+		}
+	}
+	private volatile ResourceHighlights.Marker skillAlert;
+	private String skillAlertText = "";
+	private int skillAlertTicks;
+	private int clueGeodeCount = -1;
+	private int clueBottleCount = -1;
+	private final CookedFood cookedFood = new CookedFood();
+	private boolean cookingXpSeen;
+	private boolean storageSeenOpen;
+	private final ReadyNotice herbRunNotice = new ReadyNotice();
+	private final ReadyNotice birdhouseRunNotice = new ReadyNotice();
+	private volatile ResourceHighlights.Marker sackAlert;
+	private volatile int motherlodeCapacity;
+	private volatile int motherlodeRoomLeft;
+	private boolean sackFullNotified;
 	private final Map<Integer, String> chatTabOriginalTexts = new HashMap<>();
 	private final Map<Integer, ChatTabTextStyle> chatTabOriginalStyles = new HashMap<>();
 	private final Map<Integer, String> activeChatTabTexts = new HashMap<>();
@@ -554,6 +594,7 @@ public class SkillingToolkitPlugin extends Plugin
 	private final EnumMap<Skill, Integer> lastSkillExperience = new EnumMap<>(Skill.class);
 	private final EnumMap<Skill, Long> xpGainedBySkill = new EnumMap<>(Skill.class);
 	private final EnumMap<SkillingToolkitStatsPeriod, SkillingToolkitStats> statsByPeriod = new EnumMap<>(SkillingToolkitStatsPeriod.class);
+	private final Set<SkillingToolkitStatsPeriod> unsavedStats = EnumSet.noneOf(SkillingToolkitStatsPeriod.class);
 	private final Map<FarmingActivityType, FarmingRun> farmingRuns = Map.of(
 		FarmingActivityType.HERBS, new FarmingRun(),
 		FarmingActivityType.ALLOTMENTS, new FarmingRun(),
@@ -570,6 +611,9 @@ public class SkillingToolkitPlugin extends Plugin
 	private Set<Integer> expectedGains = Collections.emptySet();
 	private Set<Integer> expectedSeeds = Collections.emptySet();
 	private int expectedUntilTick;
+	private GameState lastGameState;
+	private GameState stateBeforeLoading;
+	private HerbHarvest herbPatchHarvest;
 	private final Map<Integer, Long> lastInventoryQuantities = new HashMap<>();
 	private final Map<Integer, Long> motherlodeWithdrawalSnapshot = new HashMap<>();
 	private final Map<Integer, Long> ignoredInventoryReturns = new HashMap<>();
@@ -591,6 +635,9 @@ public class SkillingToolkitPlugin extends Plugin
 
 	@Inject
 	private ConfigManager configManager;
+
+	@Inject
+	private Notifier notifier;
 
 	@Inject
 	private ClientThread clientThread;
@@ -629,7 +676,7 @@ public class SkillingToolkitPlugin extends Plugin
 	private ProductionInfoBox productionInfoBox;
 	private RunCountdownInfoBox herbRunCountdownInfoBox;
 	private RunCountdownInfoBox birdhouseRunCountdownInfoBox;
-	private SkillingToolkitPanel toolkitPanel;
+	private volatile SkillingToolkitPanel toolkitPanel;
 	private NavigationButton toolkitNavigationButton;
 	private volatile boolean started;
 	private int toolkitUiGeneration;
@@ -673,7 +720,7 @@ public class SkillingToolkitPlugin extends Plugin
 	private long actionsValue;
 	private String lastTradeClockText = "";
 	private String lastProtectionDialogText = "";
-	private final Map<String, LastSeenImpling> lastSeenImplings = new HashMap<>();
+	private final Map<String, LastSeenImpling> lastSeenImplings = new ConcurrentHashMap<>();
 	private volatile List<TrackedImpling> trackedImplings = Collections.emptyList();
 
 	@Provides
@@ -1020,19 +1067,24 @@ public class SkillingToolkitPlugin extends Plugin
 	protected void shutDown()
 	{
 		started = false;
+		flushStats();
 		setSharedSkillingChatTabSuppression(true);
 		overlayManager.remove(overlay);
 		overlayManager.remove(minimapOverlay);
 		overlayManager.remove(skillInventoryOverlay);
 		clearProduction();
 		resources.clear();
+		sailing.clear();
+		skillAlert = null;
+		sackAlert = null;
 		cropWarnings.clear();
 		overlayManager.remove(herbSackOverlay);
 		removeToolkitNavigation();
 		removeInventoryInfoBox();
 		removeRunCountdownInfoBoxes();
 		hideUpdateScroll();
-		restoreTearsOfGuthixDarkness();
+		// The plugin is switched off from the Swing thread; varbits belong to the client thread.
+		clientThread.invoke(this::restoreTearsOfGuthixDarkness);
 		releaseToolkitUiOwnershipLater();
 		persistCompostPatches();
 		persistNeedsCompostPatches();
@@ -1073,6 +1125,17 @@ public class SkillingToolkitPlugin extends Plugin
 		lastSeenImplings.clear();
 		trackedImplings = Collections.emptyList();
 		inventoryTrackerBaselineReady = false;
+		forgetClueItems();
+		storageSeenOpen = false;
+		cookedFood.forget();
+		cookingXpSeen = false;
+		skillAlertTicks = 0;
+		motherlodeWithdrawalSnapshot.clear();
+		motherlodeStateInitialized = false;
+		motherlodeWithdrawalPending = false;
+		motherlodeSackSize = 0;
+		motherlodeCapacity = 0;
+		sackFullNotified = false;
 	}
 
 	@Subscribe
@@ -1123,7 +1186,8 @@ public class SkillingToolkitPlugin extends Plugin
 
 		if ("trackerMode".equals(event.getKey()))
 		{
-			loadTrackerValues();
+			// Settings change on the Swing thread; the trackers belong to the client thread.
+			clientThread.invokeLater(this::loadTrackerValues);
 		}
 
 		if ("previewUpdateScroll".equals(event.getKey()) && config.previewUpdateScroll())
@@ -1150,12 +1214,12 @@ public class SkillingToolkitPlugin extends Plugin
 
 		if ("resetSelectedTracker".equals(event.getKey()) && config.resetSelectedTracker())
 		{
-			resetSelectedTracker();
+			clientThread.invokeLater(this::resetSelectedTracker);
 		}
 
 		if ("resetSelectedMarkers".equals(event.getKey()) && config.resetSelectedMarkers())
 		{
-			resetSelectedMarkers();
+			clientThread.invokeLater(this::resetSelectedMarkers);
 		}
 
 		if (isChatTabTrackerConfigKey(event.getKey()))
@@ -1169,17 +1233,28 @@ public class SkillingToolkitPlugin extends Plugin
 	@Subscribe
 	public void onGameStateChanged(GameStateChanged event)
 	{
+		GameState previousState = lastGameState;
+		lastGameState = event.getGameState();
+		if (event.getGameState() == GameState.LOADING)
+		{
+			stateBeforeLoading = previousState;
+		}
 		if (event.getGameState() != GameState.LOGGED_IN)
 		{
 			clearProduction();
 			resources.clear();
+			// A scene reload at sea must not repeat what was already announced.
+			sailing.sceneChanged();
+			skillAlert = null;
+			sackAlert = null;
 			cropWarnings.clear();
 			lastHarvestSceneScanTick = tickCount - HARVEST_SCENE_SCAN_INTERVAL;
 		}
 		if (event.getGameState() == GameState.LOGGED_IN)
 		{
 			checkRunProfile();
-			ignoreInventoryTrackingBriefly();
+			// A scene load while walking must not cancel an action the player has already started.
+			ignoreInventoryTrackingBriefly(isSceneReload(stateBeforeLoading, previousState));
 			syncTrackerSkillBaselines();
 			syncInventoryInfoBox();
 			syncInventoryTrackerBaseline();
@@ -1188,6 +1263,7 @@ public class SkillingToolkitPlugin extends Plugin
 
 		if (isResetGameState(event.getGameState()))
 		{
+			flushStats();
 			lastSkillExperience.clear();
 			hideUpdateScroll();
 			updateScrollReadyTicks = 0;
@@ -1224,6 +1300,14 @@ public class SkillingToolkitPlugin extends Plugin
 			lastSeenImplings.clear();
 			trackedImplings = Collections.emptyList();
 			inventoryTrackerBaselineReady = false;
+			forgetClueItems();
+			storageSeenOpen = false;
+			cookedFood.forget();
+			cookingXpSeen = false;
+			sailing.clear();
+			skillAlertTicks = 0;
+			motherlodeCapacity = 0;
+			sackFullNotified = false;
 		}
 	}
 
@@ -1257,6 +1341,10 @@ public class SkillingToolkitPlugin extends Plugin
 
 		ensureToolkitOwnerAvailable();
 		checkRunProfile();
+		if (tickCount % STATS_SAVE_TICKS == 0)
+		{
+			flushStats();
+		}
 
 		if (inventoryTrackerIgnoreTicks > 0)
 		{
@@ -1267,6 +1355,15 @@ public class SkillingToolkitPlugin extends Plugin
 		if (storageOpen)
 		{
 			ignoreInventoryTrackingForStorage();
+			storageSeenOpen = true;
+		}
+		else if (storageSeenOpen)
+		{
+			// Training next to a bank starts right away; do not throw away its first twenty seconds.
+			storageSeenOpen = false;
+			inventoryTrackerIgnoreTicks = Math.min(inventoryTrackerIgnoreTicks, STORAGE_CLOSED_IGNORE_TICKS);
+			ignoredInventoryReturnExpiryTicks.replaceAll(
+				(item, expiry) -> Math.min(expiry, tickCount + STORAGE_CLOSED_IGNORE_TICKS));
 		}
 
 		checkFarmingChanges();
@@ -1285,6 +1382,14 @@ public class SkillingToolkitPlugin extends Plugin
 		detectCropProtectionDialog();
 		syncVisibleFarmingPatchesAndReadyMarkers();
 		resources.update(client, config, storageOpen);
+		updateSkillAlert();
+		updateMotherlodeSackAlert();
+		countCookedFood(storageOpen);
+		notifyReadyRuns();
+		for (String notice : sailing.update(client, config))
+		{
+			notifier.notify(notice);
+		}
 		syncProduction(storageOpen);
 		refreshTrackedImplings();
 		updateUpdateScroll();
@@ -1347,6 +1452,7 @@ public class SkillingToolkitPlugin extends Plugin
 
 		syncInventoryInfoBox();
 		updateInventoryValueTrackers(event.getItemContainer());
+		checkClueItems(event.getItemContainer());
 	}
 
 	@Subscribe
@@ -1390,9 +1496,18 @@ public class SkillingToolkitPlugin extends Plugin
 		{
 			ignoreInventoryTrackingForStorage();
 		}
+		else if (isSeedBoxTransfer(event.getItemId(), event.getMenuOption(), event.getMenuTarget(),
+			event.getMenuAction() == MenuAction.WIDGET_TARGET_ON_WIDGET))
+		{
+			// Seeds moved into or out of the box were not planted.
+			pendingPlanting = null;
+			ignoreInventoryTrackingBriefly();
+		}
 		else if (isHerbSackInventoryTransferInteraction(event))
 		{
-			ignoreInventoryTrackingBriefly();
+			String sackOption = cleanFarmingText(event.getMenuOption());
+			ignoreInventoryTrackingBriefly(herbSackOptionKeepsHarvest(sackOption));
+			syncSackHarvest(sackOption);
 		}
 
 		recordBirdhouseInteraction(event);
@@ -1442,6 +1557,7 @@ public class SkillingToolkitPlugin extends Plugin
 	@Subscribe
 	public void onChatMessage(ChatMessage event)
 	{
+		recordSkillChatEvent(event);
 		handleHerbSackChatMessage(event);
 		if (recordMotherlodeGemMessage(event))
 		{
@@ -1701,7 +1817,268 @@ public class SkillingToolkitPlugin extends Plugin
 
 	List<ResourceHighlights.Marker> getResourceMarkers()
 	{
-		return resources.markers();
+		List<ResourceHighlights.Marker> markers = resources.markers();
+		ResourceHighlights.Marker alert = skillAlert;
+		ResourceHighlights.Marker sack = sackAlert;
+		if (alert == null && sack == null)
+		{
+			return markers;
+		}
+		List<ResourceHighlights.Marker> all = new ArrayList<>(markers);
+		if (sack != null)
+		{
+			all.add(sack);
+		}
+		if (alert != null)
+		{
+			all.add(alert);
+		}
+		return all;
+	}
+
+	/** Sack contents as "in sack/capacity", or a dash outside the Motherlode Mine. */
+	String getMotherlodeSack()
+	{
+		int capacity = motherlodeCapacity;
+		return capacity <= 0 ? "-" : MotherlodeSack.format(motherlodeSackSize, capacity);
+	}
+
+	/** Pay-dirt that still fits after what you carry, or -1 outside the Motherlode Mine. */
+	int getMotherlodeRoomLeft()
+	{
+		return motherlodeCapacity <= 0 ? -1 : motherlodeRoomLeft;
+	}
+
+	private void updateMotherlodeSackAlert()
+	{
+		Player player = client.getLocalPlayer();
+		if (!motherlodeStateInitialized || player == null)
+		{
+			motherlodeCapacity = 0;
+			sackAlert = null;
+			sackFullNotified = false;
+			return;
+		}
+		int capacity = MotherlodeSack.capacity(client.getVarbitValue(VarbitID.MOTHERLODE_BIGGERSACK) == 1);
+		ItemContainer inventory = client.getItemContainer(InventoryID.INVENTORY);
+		int carried = inventory == null ? 0 : inventory.count(ItemID.PAYDIRT);
+		motherlodeRoomLeft = MotherlodeSack.roomLeft(motherlodeSackSize, carried, capacity);
+		motherlodeCapacity = capacity;
+		if (!config.motherlodeSack() || !MotherlodeSack.full(motherlodeSackSize, carried, capacity))
+		{
+			sackAlert = null;
+			sackFullNotified = false;
+			return;
+		}
+		ResourceHighlights.Marker marker = new ResourceHighlights.Marker(player.getLocalLocation(), SKILL_ALERT_COLOR, 0, 0);
+		marker.label = "Sack full";
+		marker.labelHeight = 225;
+		sackAlert = marker;
+		if (!sackFullNotified)
+		{
+			sackFullNotified = true;
+			notifier.notify("Your pay-dirt fills the sack. Deposit and empty it.");
+		}
+	}
+
+	private void notifyReadyRuns()
+	{
+		long now = System.currentTimeMillis();
+		if (herbRunNotice.due(herbRunReadyAtMillis, now) && config.notifyHerbRun())
+		{
+			notifier.notify("Your herb run is ready.");
+		}
+		if (birdhouseRunNotice.due(birdhouseRunReadyAtMillis, now) && config.notifyBirdhouseRun())
+		{
+			notifier.notify("Your birdhouses are ready.");
+		}
+	}
+
+	List<SailingHelper.Highlight> getSailingHighlights()
+	{
+		return sailing.highlights();
+	}
+
+	/** Boat hitpoints as "current/max", or a dash ashore. */
+	String getBoatHealth()
+	{
+		return sailing.health();
+	}
+
+	SkillProgress.Snapshot getSkillProgress(Skill skill)
+	{
+		SkillProgress progress = skillProgress.get(skill);
+		return progress == null ? null : progress.snapshot();
+	}
+
+	Map<Skill, SkillProgress.Snapshot> getSkillProgressSnapshots()
+	{
+		Map<Skill, SkillProgress.Snapshot> snapshots = new EnumMap<>(Skill.class);
+		skillProgress.forEach((skill, progress) -> snapshots.put(skill, progress.snapshot()));
+		return snapshots;
+	}
+
+	AgilityLaps agilityLaps()
+	{
+		return agilityLaps;
+	}
+
+	private void recordSkillChatEvent(ChatMessage event)
+	{
+		if (event.getType() != ChatMessageType.GAMEMESSAGE && event.getType() != ChatMessageType.SPAM)
+		{
+			return;
+		}
+		String message = event.getMessage();
+		switch (SkillChatEvent.identify(message))
+		{
+			case AGILITY_LAP:
+				agilityLaps.lap(SkillChatEvent.lapCourse(message), SkillChatEvent.lapTotal(message));
+				addCounterStats(StatCounter.AGILITY_LAPS, 1);
+				break;
+			case COOKING_BURN:
+				addCounterStats(StatCounter.COOKING_BURNT, 1);
+				break;
+			case PICKPOCKET_PASSED:
+				addCounterStats(StatCounter.PICKPOCKET_PASSED, 1);
+				break;
+			case PICKPOCKET_FAILED:
+				addCounterStats(StatCounter.PICKPOCKET_FAILED, 1);
+				break;
+			case BIRD_NEST:
+				addCounterStats(StatCounter.BIRD_NESTS, 1);
+				alertSkillDrop("Bird nest");
+				break;
+			case SAILS_TRIMMED:
+				addCounterStats(StatCounter.SAILS_TRIMMED, 1);
+				break;
+			default:
+				break;
+		}
+	}
+
+	private void alertSkillDrop(String name)
+	{
+		if (!config.gatheringDrops())
+		{
+			return;
+		}
+		skillAlertText = name;
+		skillAlertTicks = SKILL_ALERT_TICKS;
+		notifier.notify(name + " dropped.");
+	}
+
+	private void updateSkillAlert()
+	{
+		Player player = client.getLocalPlayer();
+		if (skillAlertTicks <= 0 || player == null)
+		{
+			skillAlert = null;
+			return;
+		}
+		skillAlertTicks--;
+		ResourceHighlights.Marker marker = new ResourceHighlights.Marker(player.getLocalLocation(), SKILL_ALERT_COLOR, 0, 0);
+		marker.label = skillAlertText;
+		marker.labelHeight = 265;
+		skillAlert = marker;
+	}
+
+	/** Geodes and bottles land in the inventory, so they are seen there and not in chat. */
+	private void checkClueItems(ItemContainer inventory)
+	{
+		if (inventory == null)
+		{
+			forgetClueItems();
+			return;
+		}
+		// Each type has its own count, so a geode you already carry is not mistaken for a new bottle.
+		int[] counts = clueCounts(inventory.getItems());
+		boolean gathering = tickCount - lastSkillingXpTick <= CLUE_DROP_XP_TICKS && inventoryTrackerIgnoreTicks <= 0
+			&& !isInventoryTransferInterfaceOpen();
+		int geodes = gathering && activeSkillingSkill == Skill.MINING ? clueGain(clueGeodeCount, counts[0]) : 0;
+		int bottles = gathering && activeSkillingSkill == Skill.FISHING ? clueGain(clueBottleCount, counts[1]) : 0;
+		if (geodes > 0)
+		{
+			addCounterStats(StatCounter.CLUE_GEODES, geodes);
+			alertSkillDrop(CLUE_GEODE);
+		}
+		if (bottles > 0)
+		{
+			addCounterStats(StatCounter.CLUE_BOTTLES, bottles);
+			alertSkillDrop(CLUE_BOTTLE);
+		}
+		clueGeodeCount = counts[0];
+		clueBottleCount = counts[1];
+	}
+
+	private void forgetClueItems()
+	{
+		clueGeodeCount = -1;
+		clueBottleCount = -1;
+	}
+
+	/** Clue geodes and clue bottles in the inventory, in that order. */
+	static int[] clueCounts(Item[] items)
+	{
+		int[] counts = new int[2];
+		for (Item item : items)
+		{
+			String clue = item == null ? null : clueDropName(item.getId());
+			if (clue != null)
+			{
+				counts[CLUE_GEODE.equals(clue) ? 0 : 1] += Math.max(0, item.getQuantity());
+			}
+		}
+		return counts;
+	}
+
+	/** New items of one type, or 0 while the count before is unknown. */
+	static int clueGain(int before, int now)
+	{
+		return before >= 0 && now > before ? now - before : 0;
+	}
+
+	private void countCookedFood(boolean storageOpen)
+	{
+		ItemContainer inventory = client.getItemContainer(InventoryID.INVENTORY);
+		int cooked = cookedFood.tick(cookingXpSeen, storageOpen, inventory == null ? null : inventory.getItems(),
+			this::getItemName);
+		cookingXpSeen = false;
+		if (cooked > 0)
+		{
+			addCounterStats(StatCounter.COOKING_COOKED, cooked);
+		}
+	}
+
+	static String clueDropName(int itemId)
+	{
+		switch (itemId)
+		{
+			case net.runelite.api.gameval.ItemID.MINING_CLUE_GEODE_BEGINNER:
+			case net.runelite.api.gameval.ItemID.MINING_CLUE_GEODE_EASY:
+			case net.runelite.api.gameval.ItemID.MINING_CLUE_GEODE_MEDIUM:
+			case net.runelite.api.gameval.ItemID.MINING_CLUE_GEODE_HARD:
+			case net.runelite.api.gameval.ItemID.MINING_CLUE_GEODE_ELITE:
+				return CLUE_GEODE;
+			case net.runelite.api.gameval.ItemID.FISHING_CLUE_BOTTLE_BEGINNER:
+			case net.runelite.api.gameval.ItemID.FISHING_CLUE_BOTTLE_EASY:
+			case net.runelite.api.gameval.ItemID.FISHING_CLUE_BOTTLE_MEDIUM:
+			case net.runelite.api.gameval.ItemID.FISHING_CLUE_BOTTLE_HARD:
+			case net.runelite.api.gameval.ItemID.FISHING_CLUE_BOTTLE_ELITE:
+				return CLUE_BOTTLE;
+			default:
+				return null;
+		}
+	}
+
+	private void addCounterStats(StatCounter counter, long amount)
+	{
+		for (SkillingToolkitStatsPeriod period : SkillingToolkitStatsPeriod.values())
+		{
+			getStats(period).addCounter(counter, amount);
+			persistStatsValue(period);
+		}
+		refreshToolkitPanel();
 	}
 
 	SkillingToolkitConfig resourceSettings()
@@ -1889,7 +2266,8 @@ public class SkillingToolkitPlugin extends Plugin
 		if (productionInfoBox == null || !productionInfoBox.matches(material))
 		{
 			removeProductionBox();
-			productionInfoBox = new ProductionInfoBox(this, itemManager.getImage(material), production, getItemName(material));
+			productionInfoBox = new ProductionInfoBox(this, itemManager.getImage(material), production, getItemName(material),
+				this::getSkillProgress);
 			infoBoxManager.addInfoBox(productionInfoBox);
 		}
 	}
@@ -2114,6 +2492,8 @@ public class SkillingToolkitPlugin extends Plugin
 		if (suppressed)
 		{
 			neutralizeOpenedBirdNestChanges(gainedQuantities, spentQuantities, this::getItemName);
+			// A birdhouse filled right after a teleport or bank trip still starts its timer.
+			markBirdhouseSeededFromInventoryChange(spentQuantities);
 			filterExpectedItems(gainedQuantities, spentQuantities, expectedGains, expectedSeeds);
 		}
 
@@ -2590,7 +2970,7 @@ public class SkillingToolkitPlugin extends Plugin
 			return;
 		}
 
-		if (skill == Skill.HUNTER && hasRecentBirdhouseXpInteraction())
+		if (skill == Skill.HUNTER && isBirdhouseXp())
 		{
 			return;
 		}
@@ -2606,6 +2986,11 @@ public class SkillingToolkitPlugin extends Plugin
 			if (source.isBlank())
 			{
 				source = "Thieving";
+			}
+			else if (source.equals(lastThievingActivityName))
+			{
+				// One click can give several thefts in a row; each success keeps the source alive.
+				lastThievingActivityTick = tickCount;
 			}
 			for (SkillingToolkitStatsPeriod period : SkillingToolkitStatsPeriod.values())
 			{
@@ -3249,11 +3634,23 @@ public class SkillingToolkitPlugin extends Plugin
 		}
 
 		int gainedXp = xpDelta(lastSkillExperience, skill, currentXp);
+		SkillProgress progress = skillProgress.get(skill);
 		if (gainedXp <= 0)
 		{
+			progress.baseline(currentXp);
 			return;
 		}
 
+		progress.gained(gainedXp, currentXp, System.currentTimeMillis());
+		if (skill == Skill.AGILITY)
+		{
+			agilityLaps.gainedXp(gainedXp);
+		}
+		else if (skill == Skill.COOKING)
+		{
+			// Lamps and fermenting wine also give Cooking XP; the inventory confirms a meal on this tick.
+			cookingXpSeen = true;
+		}
 		markSkillingActivity();
 		boolean wasInactive = getXpGained() <= 0;
 		xpGainedBySkill.merge(skill, (long) gainedXp, Long::sum);
@@ -3276,7 +3673,7 @@ public class SkillingToolkitPlugin extends Plugin
 		{
 			sackHarvestXp += gainedXp;
 		}
-		if (skill == Skill.HUNTER && hasRecentBirdhouseXpInteraction())
+		if (skill == Skill.HUNTER && isBirdhouseXp())
 		{
 			addBirdhouseXpStats(gainedXp);
 		}
@@ -3327,6 +3724,7 @@ public class SkillingToolkitPlugin extends Plugin
 		}
 
 		lastSkillExperience.put(skill, xp);
+		skillProgress.get(skill).baseline(xp);
 	}
 
 	private void loadTrackerValues()
@@ -3519,9 +3917,38 @@ public class SkillingToolkitPlugin extends Plugin
 		addProcessingActivityStats(Skill.MINING, itemId, quantity, 0L, 0L, value, nowMillis);
 	}
 
+	/** One XP drop changes all five periods several times, so the save is collected and written shortly after. */
 	private void persistStatsValue(SkillingToolkitStatsPeriod period)
 	{
-		configManager.setConfiguration(SkillingToolkitConfig.GROUP, getSavedStatsKey(period), getStats(period).serialize());
+		synchronized (unsavedStats)
+		{
+			unsavedStats.add(period);
+		}
+	}
+
+	private void flushStats()
+	{
+		List<SkillingToolkitStatsPeriod> periods;
+		synchronized (unsavedStats)
+		{
+			if (unsavedStats.isEmpty())
+			{
+				return;
+			}
+			periods = new ArrayList<>(unsavedStats);
+			unsavedStats.clear();
+		}
+		for (SkillingToolkitStatsPeriod period : periods)
+		{
+			configManager.setConfiguration(SkillingToolkitConfig.GROUP, getSavedStatsKey(period), getStats(period).serialize());
+		}
+	}
+
+	@Subscribe
+	public void onClientShutdown(ClientShutdown event)
+	{
+		// Closing the client while logged in must not lose the last few seconds.
+		flushStats();
 	}
 
 	private void loadXpTrackerValues()
@@ -3656,6 +4083,7 @@ public class SkillingToolkitPlugin extends Plugin
 			return true;
 		}
 
+		// While PvM Toolkit is in front, only a running skilling XP window may claim an inventory change.
 		if (otherToolkitOwnerActive && !activeSkillingInventoryWindow)
 		{
 			return false;
@@ -4134,9 +4562,10 @@ public class SkillingToolkitPlugin extends Plugin
 
 	private void refreshToolkitPanel()
 	{
-		if (toolkitPanel != null)
+		SkillingToolkitPanel panel = toolkitPanel;
+		if (panel != null)
 		{
-			toolkitPanel.refresh();
+			panel.refresh();
 		}
 	}
 
@@ -4943,10 +5372,23 @@ public class SkillingToolkitPlugin extends Plugin
 			|| itemId == ItemID.OPEN_SILKLINED_HERB_SACK;
 	}
 
+	static boolean isSceneReload(GameState beforeLoading, GameState previous)
+	{
+		return previous == GameState.LOADING && beforeLoading == GameState.LOGGED_IN;
+	}
+
 	private void ignoreInventoryTrackingBriefly()
 	{
-		sackHarvest = null;
-		expectItems(Collections.emptySet(), Collections.emptySet());
+		ignoreInventoryTrackingBriefly(false);
+	}
+
+	private void ignoreInventoryTrackingBriefly(boolean keepExpectedAction)
+	{
+		if (!keepExpectedAction)
+		{
+			sackHarvest = null;
+			expectItems(Collections.emptySet(), Collections.emptySet());
+		}
 		inventoryTrackerIgnoreTicks = INVENTORY_TRACKER_IGNORE_TICKS;
 		pendingInventoryValueChanges.clear();
 		pendingProcessingInventoryChanges.clear();
@@ -4981,6 +5423,40 @@ public class SkillingToolkitPlugin extends Plugin
 			|| option.equals("fill")
 			|| option.equals("open")
 			|| option.equals("close"));
+	}
+
+	static boolean isSeedBoxTransfer(int itemId, String menuOption, String menuTarget, boolean itemOnItem)
+	{
+		String option = cleanFarmingText(menuOption);
+		if (itemId == ItemID.SEED_BOX || itemId == ItemID.OPEN_SEED_BOX)
+		{
+			return option.equals("fill") || option.equals("empty");
+		}
+		// "Ranarr seed -> Seed box"; using the box on a patch is planting and has another menu action.
+		return itemOnItem && cleanFarmingText(menuTarget).contains("seed box");
+	}
+
+	static boolean herbSackOptionKeepsHarvest(String option)
+	{
+		// Only emptying returns herbs to the inventory; the other options never add harvest items.
+		return !"empty".equals(option);
+	}
+
+	private void syncSackHarvest(String sackOption)
+	{
+		if ("close".equals(sackOption))
+		{
+			sackHarvest = null;
+		}
+		else if ("open".equals(sackOption) && sackHarvest == null && herbPatchHarvest != null
+			&& expectedGains == HERB_HARVEST_ITEMS && tickCount <= expectedUntilTick)
+		{
+			// The sack was opened after the patch was clicked; herbs now bypass the inventory.
+			sackHarvest = herbPatchHarvest;
+			sackHarvestXp = 0;
+			inventoryHarvest = 0;
+			sackHarvestUntil = tickCount + SACK_HARVEST_WAIT_TICKS;
+		}
 	}
 
 	private boolean shouldIgnoreEquipmentTransferChange()
@@ -5259,9 +5735,10 @@ public class SkillingToolkitPlugin extends Plugin
 		markSkillingActivity();
 		lastBirdhouseInteraction = normalizeToTrackedBirdhousePoint(point);
 		lastBirdhouseInteractionTick = tickCount;
+		// The option that empties a birdhouse depends on its state, so every click expects nests.
+		expectItems(BIRD_NESTS, Collections.emptySet());
 		if (isBirdhouseClearAction(option))
 		{
-			expectItems(BIRD_NESTS, Collections.emptySet());
 			clearBirdhouseSeeded(point);
 		}
 	}
@@ -5317,8 +5794,13 @@ public class SkillingToolkitPlugin extends Plugin
 		{
 			if (runProfile != null)
 			{
+				skillProgress.values().forEach(SkillProgress::reset);
+				agilityLaps.reset();
 				farmingRuns.values().forEach(FarmingRun::end);
 				lastBirdhouseStatsRunAtMillis = 0;
+				// Another account's sack is not this one's.
+				resetPendingHerbSackCheck();
+				herbSackContents.forget();
 			}
 			runProfile = profile;
 		}
@@ -5356,23 +5838,30 @@ public class SkillingToolkitPlugin extends Plugin
 		boolean pickingIntoSack = harvest && type == FarmingActivityType.HERBS
 			&& (lastInventoryQuantities.containsKey(ItemID.OPEN_HERB_SACK)
 				|| lastInventoryQuantities.containsKey(ItemID.OPEN_SILKLINED_HERB_SACK));
+		boolean herbHarvest = harvest && type == FarmingActivityType.HERBS;
 		if (sow || clear || harvest)
 		{
 			sackHarvest = null;
+			herbPatchHarvest = null;
 		}
-		if (!clear && !seedBox && !pickingIntoSack)
+		if (!clear && !seedBox && !herbHarvest)
 		{
 			return;
 		}
 		ObjectComposition definition = client.getObjectDefinition(event.getId());
 		int varbit = definition == null ? -1 : definition.getVarbitId();
 		int before = varbit >= 0 ? client.getVarbitValue(varbit) : -1;
-		if (pickingIntoSack)
+		if (herbHarvest)
 		{
-			sackHarvest = HerbHarvest.fromPatch(before);
-			sackHarvestXp = 0;
-			inventoryHarvest = 0;
-			sackHarvestUntil = tickCount + 20;
+			// Remembered so opening the sack after this click still estimates the sacked herbs.
+			herbPatchHarvest = HerbHarvest.fromPatch(before);
+			if (pickingIntoSack)
+			{
+				sackHarvest = herbPatchHarvest;
+				sackHarvestXp = 0;
+				inventoryHarvest = 0;
+				sackHarvestUntil = tickCount + SACK_HARVEST_WAIT_TICKS;
+			}
 		}
 		else if (clear)
 		{
@@ -5438,7 +5927,7 @@ public class SkillingToolkitPlugin extends Plugin
 		{
 			return;
 		}
-		if (tickCount - planting.tick > 20)
+		if (tickCount - planting.tick > PENDING_PLANTING_TICKS)
 		{
 			pendingPlanting = null;
 			return;
@@ -5778,7 +6267,9 @@ public class SkillingToolkitPlugin extends Plugin
 	private void markLastBirdhouseSeeded()
 	{
 		WorldPoint birdhousePoint = resolveRecentBirdhousePoint();
-		if (birdhousePoint == null || birdhouseReadyAtMillis.containsKey(birdhousePoint))
+		// A house that is still counting down cannot take seeds; one that is ready was emptied without being seen.
+		if (birdhousePoint == null
+			|| !birdhouseTimerIsStale(birdhouseReadyAtMillis.get(birdhousePoint), System.currentTimeMillis()))
 		{
 			return;
 		}
@@ -5788,6 +6279,11 @@ public class SkillingToolkitPlugin extends Plugin
 		birdhouseReadyAtMillis.put(birdhousePoint, readyAtMillis);
 		updateBirdhouseRunCountdown(readyAtMillis);
 		persistSeededBirdhouses();
+	}
+
+	static boolean birdhouseTimerIsStale(Long readyAtMillis, long nowMillis)
+	{
+		return readyAtMillis == null || readyAtMillis <= nowMillis;
 	}
 
 	private void clearLastBirdhouseSeeded()
@@ -5869,6 +6365,19 @@ public class SkillingToolkitPlugin extends Plugin
 	{
 		return lastBirdhouseInteraction != null
 			&& tickCount - lastBirdhouseInteractionTick <= BIRDHOUSE_XP_INTERACTION_TICK_WINDOW;
+	}
+
+	private boolean isBirdhouseXp()
+	{
+		if (hasRecentBirdhouseXpInteraction())
+		{
+			return true;
+		}
+
+		// A birdhouse clicked from far away is still emptied next to it; other Hunter XP is earned elsewhere.
+		Player player = client.getLocalPlayer();
+		return hasRecentBirdhouseInteraction() && player != null
+			&& player.getWorldLocation().distanceTo(lastBirdhouseInteraction) <= BIRDHOUSE_XP_DISTANCE;
 	}
 
 	private WorldPoint normalizeToTrackedBirdhousePoint(WorldPoint point)

@@ -21,6 +21,6 @@ public class RunCountdownInfoBoxTest
 	@Test
 	public void formatsHourMinuteCountdown()
 	{
-		assertEquals("1:20", RunCountdownInfoBox.formatCountdown(4_800_000L, 0L));
+		assertEquals("1h20", RunCountdownInfoBox.formatCountdown(4_800_000L, 0L));
 	}
 }

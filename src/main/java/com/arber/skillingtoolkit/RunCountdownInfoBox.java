@@ -84,7 +84,8 @@ class RunCountdownInfoBox extends InfoBox
 		{
 			long hours = totalSeconds / SECONDS_PER_HOUR;
 			long minutes = (totalSeconds % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE;
-			return hours + ":" + String.format("%02d", minutes);
+			// "1:20" would read as a minute and twenty seconds.
+			return hours + "h" + String.format("%02d", minutes);
 		}
 
 		long minutes = totalSeconds / SECONDS_PER_MINUTE;

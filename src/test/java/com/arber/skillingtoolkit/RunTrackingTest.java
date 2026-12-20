@@ -3,6 +3,7 @@ package com.arber.skillingtoolkit;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Set;
+import net.runelite.api.GameState;
 import net.runelite.api.ItemID;
 import org.junit.Test;
 
@@ -20,6 +21,25 @@ public class RunTrackingTest
 		assertFalse(SkillingToolkitPlugin.matchesTheft(true, 1, true));
 		assertTrue(SkillingToolkitPlugin.matchesTheft(true, 1, false));
 		assertFalse(SkillingToolkitPlugin.matchesTheft(true, 2, false));
+	}
+
+	@Test
+	public void sceneLoadKeepsStartedActionButLoginDoesNot()
+	{
+		assertTrue(SkillingToolkitPlugin.isSceneReload(GameState.LOGGED_IN, GameState.LOADING));
+		assertFalse(SkillingToolkitPlugin.isSceneReload(GameState.LOGGING_IN, GameState.LOADING));
+		assertFalse(SkillingToolkitPlugin.isSceneReload(GameState.HOPPING, GameState.LOADING));
+		assertFalse(SkillingToolkitPlugin.isSceneReload(null, GameState.LOADING));
+		assertFalse(SkillingToolkitPlugin.isSceneReload(GameState.LOGGED_IN, GameState.LOGGING_IN));
+	}
+
+	@Test
+	public void onlyEmptyingTheHerbSackCancelsTheHarvest()
+	{
+		assertTrue(SkillingToolkitPlugin.herbSackOptionKeepsHarvest("fill"));
+		assertTrue(SkillingToolkitPlugin.herbSackOptionKeepsHarvest("open"));
+		assertTrue(SkillingToolkitPlugin.herbSackOptionKeepsHarvest("close"));
+		assertFalse(SkillingToolkitPlugin.herbSackOptionKeepsHarvest("empty"));
 	}
 
 	@Test

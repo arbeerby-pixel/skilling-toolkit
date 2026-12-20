@@ -51,7 +51,9 @@ class SkillingToolkitPanel extends PluginPanel
 	private final Map<FarmingActivityType, FarmingStatsLabels> farmingStatLabels = new EnumMap<>(FarmingActivityType.class);
 	private final List<QuickToggle> quickToggles = new ArrayList<>();
 	private final List<Runnable> resourceControls = new ArrayList<>();
+	private final List<Consumer<SkillingToolkitStats>> statRows = new ArrayList<>();
 	private final AtomicBoolean refreshQueued = new AtomicBoolean();
+	private volatile boolean hidden;
 	private final PanelSelection[] panelSelections = createPanelSelections();
 	private JPanel dynamicContent;
 	private PanelSelection selectedPanel = OVERVIEW_SELECTION;
@@ -60,6 +62,7 @@ class SkillingToolkitPanel extends PluginPanel
 	private JButton statResetGpButton;
 	private JLabel statXpValue;
 	private JLabel thievingRate;
+	private JLabel[] thievingTotals;
 	private JLabel statTopSkillValue;
 	private JLabel statActiveSkillsValue;
 	private JLabel statActionsValue;
@@ -111,10 +114,24 @@ class SkillingToolkitPanel extends PluginPanel
 		refresh();
 	}
 
+	@Override
+	public void onActivate()
+	{
+		hidden = false;
+		refresh();
+	}
+
+	@Override
+	public void onDeactivate()
+	{
+		hidden = true;
+	}
+
 	void refresh()
 	{
+		// Nothing reads a sidebar that is closed; it catches up when it is opened again.
 		// One action can update multiple stats and config keys on the same tick.
-		if (!refreshQueued.compareAndSet(false, true))
+		if (hidden || !refreshQueued.compareAndSet(false, true))
 		{
 			return;
 		}
@@ -130,6 +147,7 @@ class SkillingToolkitPanel extends PluginPanel
 			}
 
 			SkillingToolkitStats stats = plugin.getStatsSnapshot(selectedPeriod);
+			statRows.forEach(row -> row.accept(stats));
 			if (statProfitValue != null)
 			{
 				statProfitValue.setText(formatGp(stats.getProfitValue()));
@@ -150,6 +168,17 @@ class SkillingToolkitPanel extends PluginPanel
 			if (thievingRate != null)
 			{
 				thievingRate.setText(formatXpPerHour(stats.getCombinedTheftStats()));
+			}
+			if (thievingTotals != null)
+			{
+				ProcessedItemStats total = stats.getCombinedTheftStats();
+				long profit = total == null ? 0L : total.getProfit();
+				thievingTotals[0].setText(formatCount(total == null ? 0L : total.getProcessed()));
+				thievingTotals[1].setText(formatXp(total == null ? 0L : total.getXp()));
+				thievingTotals[2].setText(formatGp(total == null ? 0L : total.getOutputValue()));
+				thievingTotals[3].setText(formatGp(total == null ? 0L : total.getInputCost()));
+				thievingTotals[4].setText(formatProfitGp(profit));
+				thievingTotals[4].setForeground(profit >= 0 ? PROFIT_COLOR : COST_COLOR);
 			}
 			if (statTopSkillValue != null)
 			{
@@ -293,11 +322,13 @@ class SkillingToolkitPanel extends PluginPanel
 		farmingStatLabels.clear();
 		quickToggles.clear();
 		resourceControls.clear();
+		statRows.clear();
 		statProfitValue = null;
 		statCostValue = null;
 		statResetGpButton = null;
 		statXpValue = null;
 		thievingRate = null;
+		thievingTotals = null;
 		statTopSkillValue = null;
 		statActiveSkillsValue = null;
 		statActionsValue = null;
@@ -351,6 +382,36 @@ class SkillingToolkitPanel extends PluginPanel
 		content.add(xpCard);
 		content.add(Box.createVerticalStrut(8));
 
+		content.add(collapsibleCard("Next levels", true, body ->
+		{
+			JLabel[][] rows = {addNamedRow(body, ACTION_COLOR), addNamedRow(body, ACTION_COLOR), addNamedRow(body, ACTION_COLOR)};
+			statRows.add(stats ->
+			{
+				Map<Skill, SkillProgress.Snapshot> progress = plugin.getSkillProgressSnapshots();
+				List<Skill> soonest = SkillProgress.soonest(progress, rows.length);
+				for (int index = 0; index < rows.length; index++)
+				{
+					boolean used = index < soonest.size();
+					rows[index][0].getParent().setVisible(used || index == 0);
+					if (used)
+					{
+						SkillProgress.Snapshot next = progress.get(soonest.get(index));
+						String text = soonest.get(index).getName() + " " + (next.level() + 1);
+						rows[index][0].setText(text);
+						rows[index][0].setToolTipText(text + ": " + formatXp(next.xpLeft()) + " to go at this session's rate.");
+						rows[index][1].setText(SkillProgress.formatDuration(next.millisLeft()));
+					}
+					else if (index == 0)
+					{
+						rows[0][0].setText("Train a skill for estimates");
+						rows[0][0].setToolTipText("Shows the skills closest to a level at this session's XP rate.");
+						rows[0][1].setText("");
+					}
+				}
+			});
+		}));
+		content.add(Box.createVerticalStrut(8));
+
 		JPanel runCountdownCard = collapsibleCard("Run countdowns", true, body ->
 		{
 			statOverviewHerbReadyValue = addRow(body, "Herb runs", ACTION_COLOR);
@@ -365,12 +426,20 @@ class SkillingToolkitPanel extends PluginPanel
 	private void addFarmingPanel(JPanel content)
 	{
 		addPeriodControls(content);
-		JPanel options = new JPanel(new GridLayout(1, 1));
+		JPanel options = new JPanel(new GridLayout(0, 1));
 		options.setBackground(CARD_BACKGROUND);
-		options.setMaximumSize(new Dimension(Integer.MAX_VALUE, 28));
+		options.setMaximumSize(new Dimension(Integer.MAX_VALUE, 56));
 		resourceCheck(options, "Crop warnings", "showCropWarnings", plugin.resourceSettings()::showCropWarnings,
 			"Mark dead or diseased crops on nearby patches.");
+		resourceCheck(options, "Herb run notification", "notifyHerbRun", plugin.resourceSettings()::notifyHerbRun,
+			"Notify when the herb run countdown reaches Ready.");
 		content.add(options);
+		content.add(Box.createVerticalStrut(8));
+		content.add(collapsibleCard("Farming XP", true, body ->
+		{
+			statXpValue = addRow(body, "XP", XP_COLOR);
+			addProgressRows(body, Skill.FARMING);
+		}));
 		content.add(Box.createVerticalStrut(8));
 		content.add(farmingStatsCard(FarmingActivityType.HERBS, "Herb runs", "Herbs", "Herb value", true));
 		content.add(Box.createVerticalStrut(8));
@@ -386,6 +455,7 @@ class SkillingToolkitPanel extends PluginPanel
 		JPanel xpCard = collapsibleCard("Hunter XP", true, body ->
 		{
 			statXpValue = addRow(body, "XP", XP_COLOR);
+			addProgressRows(body, Skill.HUNTER);
 		});
 		content.add(xpCard);
 		content.add(Box.createVerticalStrut(8));
@@ -399,6 +469,12 @@ class SkillingToolkitPanel extends PluginPanel
 			statBirdhouseNestValue = addRow(body, "Nest value", PROFIT_COLOR);
 			statBirdhouseAvgNestsValue = addRow(body, "Avg nests", XP_COLOR);
 			statBirdhouseAvgValueValue = addRow(body, "Avg value", PROFIT_COLOR);
+			JPanel notice = new JPanel(new GridLayout(1, 1));
+			notice.setBackground(CARD_BACKGROUND);
+			notice.setAlignmentX(CENTER_ALIGNMENT);
+			resourceCheck(notice, "Ready notification", "notifyBirdhouseRun", plugin.resourceSettings()::notifyBirdhouseRun,
+				"Notify when the birdhouse countdown reaches Ready.");
+			body.add(notice);
 		});
 		content.add(birdhouseCard);
 		content.add(Box.createVerticalStrut(8));
@@ -464,18 +540,152 @@ class SkillingToolkitPanel extends PluginPanel
 		JPanel xpCard = collapsibleCard(skillName + " XP", true, body ->
 		{
 			statXpValue = addRow(body, "XP", XP_COLOR);
-			if (skill == Skill.THIEVING)
+			if (skill == Skill.FISHING)
 			{
-				thievingRate = addRow(body, "All sources", XP_COLOR);
-				thievingRate.setToolTipText("Combined Thieving XP/hr, excluding breaks over one minute.");
+				addCounterRow(body, "Clue bottles", StatCounter.CLUE_BOTTLES);
 			}
+			else if (skill == Skill.WOODCUTTING)
+			{
+				addCounterRow(body, "Bird nests", StatCounter.BIRD_NESTS);
+			}
+			addProgressRows(body, skill);
 		});
 		content.add(xpCard);
+		addSkillResults(content, skill);
+		if (skill == Skill.THIEVING)
+		{
+			content.add(Box.createVerticalStrut(8));
+			content.add(collapsibleCard("All sources", true, body ->
+			{
+				thievingTotals = new JLabel[] {
+					addRow(body, "Actions", XP_COLOR),
+					addRow(body, "XP", XP_COLOR),
+					addRow(body, "Output", PROFIT_COLOR),
+					addRow(body, "Cost", COST_COLOR),
+					addRow(body, "Profit", PROFIT_COLOR)
+				};
+				thievingRate = addRow(body, "XP/hr", XP_COLOR);
+				thievingRate.setToolTipText("Combined Thieving XP/hr, excluding breaks over one minute.");
+				JLabel success = addRow(body, "Pickpockets", ACTION_COLOR);
+				success.setToolTipText("Successful pickpockets out of all attempts in this period.");
+				statRows.add(stats ->
+				{
+					long passed = stats.getCounter(StatCounter.PICKPOCKET_PASSED);
+					success.setText(formatShare(passed, passed + stats.getCounter(StatCounter.PICKPOCKET_FAILED)));
+				});
+			}));
+		}
 
 		if (plugin.supportsItemActivityStats(skill))
 		{
 			content.add(Box.createVerticalStrut(8));
 			content.add(activityStatsCard(skill, "Current activity"));
+		}
+	}
+
+	/** Live progress towards the next level, from this session's XP drops. */
+	private void addProgressRows(JPanel body, Skill skill)
+	{
+		addDivider(body);
+		JLabel level = addRow(body, "Level", XP_COLOR);
+		JLabel left = addRow(body, "XP to level", XP_COLOR);
+		JLabel rate = addRow(body, "XP/hr now", XP_COLOR);
+		JLabel time = addRow(body, "Time to level", ACTION_COLOR);
+		JLabel actions = addRow(body, "Actions to level", ACTION_COLOR);
+		rate.setToolTipText("This session's rate, without breaks over one minute.");
+		time.setToolTipText("At this session's XP rate.");
+		actions.setToolTipText("At the average of your latest XP drops.");
+		statRows.add(stats ->
+		{
+			SkillProgress.Snapshot progress = plugin.getSkillProgress(skill);
+			boolean known = progress != null && progress.known();
+			boolean training = known && !progress.maxed();
+			level.setText(known ? formatLevel(progress) : "-");
+			left.setText(!known ? "-" : progress.maxed() ? "Max" : formatXp(progress.xpLeft()));
+			rate.setText(known && progress.xpPerHour > 0 ? formatCount(progress.xpPerHour) + " xp/h" : "-");
+			time.setText(training ? SkillProgress.formatDuration(progress.millisLeft()) : "-");
+			actions.setText(training && progress.actionsLeft() >= 0 ? formatCount(progress.actionsLeft()) : "-");
+		});
+	}
+
+	static String formatLevel(SkillProgress.Snapshot progress)
+	{
+		int level = progress.level();
+		return level > 99 ? "99 (virtual " + level + ")" : level + " (" + progress.percent() + "%)";
+	}
+
+	static String formatShare(long part, long total)
+	{
+		return total <= 0 ? "-" : Math.round(part * 100D / total) + "% (" + part + "/" + total + ")";
+	}
+
+	private void addCounterRow(JPanel body, String label, StatCounter counter)
+	{
+		JLabel value = addRow(body, label, ACTION_COLOR);
+		statRows.add(stats -> value.setText(formatCount(stats.getCounter(counter))));
+	}
+
+	private void addSkillResults(JPanel content, Skill skill)
+	{
+		if (skill == Skill.AGILITY)
+		{
+			content.add(Box.createVerticalStrut(8));
+			content.add(collapsibleCard("Laps", true, body ->
+			{
+				addCounterRow(body, "Laps", StatCounter.AGILITY_LAPS);
+				JLabel course = addRow(body, "Course", MUTED_TEXT);
+				JLabel total = addRow(body, "Course total", ACTION_COLOR);
+				JLabel lapXp = addRow(body, "XP per lap", XP_COLOR);
+				JLabel lapTime = addRow(body, "Lap time", ACTION_COLOR);
+				JLabel bestLap = addRow(body, "Best lap", PROFIT_COLOR);
+				JLabel lapsLeft = addRow(body, "Laps to level", ACTION_COLOR);
+				lapTime.setToolTipText("Time between your two latest lap messages on this course.");
+				bestLap.setToolTipText("Fastest lap on this course since you logged in.");
+				lapXp.setToolTipText("Measured between two lap messages on the same course.");
+				statRows.add(stats ->
+				{
+					AgilityLaps laps = plugin.agilityLaps();
+					String name = laps.course();
+					long xp = laps.lapXp();
+					SkillProgress.Snapshot progress = plugin.getSkillProgress(Skill.AGILITY);
+					long left = progress == null || !progress.known() || progress.maxed()
+						? -1L : SkillProgress.actionsFor(progress.xpLeft(), xp);
+					course.setText(name.isEmpty() ? "-" : shorten(name, 19));
+					course.setToolTipText(name.isEmpty() ? null : name);
+					total.setText(laps.courseTotal() < 0 ? "-" : formatCount(laps.courseTotal()));
+					lapXp.setText(xp <= 0 ? "-" : formatXp(xp));
+					lapTime.setText(AgilityLaps.formatLapTime(laps.lastLapMillis()));
+					bestLap.setText(AgilityLaps.formatLapTime(laps.bestLapMillis()));
+					lapsLeft.setText(left < 0 ? "-" : formatCount(left));
+				});
+			}));
+		}
+		else if (skill == Skill.COOKING)
+		{
+			content.add(Box.createVerticalStrut(8));
+			content.add(collapsibleCard("Cooking results", true, body ->
+			{
+				addCounterRow(body, "Cooked", StatCounter.COOKING_COOKED);
+				addCounterRow(body, "Burnt", StatCounter.COOKING_BURNT);
+				JLabel burnRate = addRow(body, "Burn rate", COST_COLOR);
+				burnRate.setToolTipText("Burnt food out of everything you cooked in this period.");
+				statRows.add(stats ->
+				{
+					long burnt = stats.getCounter(StatCounter.COOKING_BURNT);
+					burnRate.setText(formatShare(burnt, burnt + stats.getCounter(StatCounter.COOKING_COOKED)));
+				});
+			}));
+		}
+		else if (skill == Skill.SAILING)
+		{
+			content.add(Box.createVerticalStrut(8));
+			content.add(collapsibleCard("Boat", true, body ->
+			{
+				JLabel health = addRow(body, "Boat health", PROFIT_COLOR);
+				health.setToolTipText("Hitpoints of the boat you are aboard.");
+				addCounterRow(body, "Sails trimmed", StatCounter.SAILS_TRIMMED);
+				statRows.add(stats -> health.setText(plugin.getBoatHealth()));
+			}));
 		}
 	}
 
@@ -544,6 +754,18 @@ class SkillingToolkitPanel extends PluginPanel
 				resourceCheck(options, "Batch counter", "constructionBatch", config::constructionBatch,
 					"Estimate actions left from material use. Show Done briefly when supplies run out.");
 				break;
+			case SAILING:
+				resourceCheck(options, "Shipwrecks", "sailingWrecks", config::sailingWrecks,
+					"Outline salvage areas: green is ready, grey is depleted, red needs a higher level.");
+				resourceCheck(options, "Trim sails", "sailingTrim", config::sailingTrim,
+					"Highlight your sails while a gust can be trimmed for a speed boost.");
+				resourceCheck(options, "Crystal extractor", "sailingExtractor", config::sailingExtractor,
+					"Highlight and announce a crystal mote that is ready to harvest.");
+				resourceCheck(options, "Sea encounters", "sailingEncounters", config::sailingEncounters,
+					"Mark and announce castaways, lost shipments, clue caskets and other encounters.");
+				resourceCheck(options, "Low boat health", "sailingBoatHealth", config::sailingBoatHealth,
+					"Warn when your boat drops to a quarter of its hitpoints.");
+				break;
 			case FIREMAKING:
 				resourceCheck(options, "Wintertodt braziers", "wintertodtBraziers", config::wintertodtBraziers,
 					"Highlight unlit and broken braziers near you.");
@@ -565,8 +787,31 @@ class SkillingToolkitPanel extends PluginPanel
 		JPanel xpCard = collapsibleCard("Mining XP", true, body ->
 		{
 			statXpValue = addRow(body, "XP", XP_COLOR);
+			addCounterRow(body, "Clue geodes", StatCounter.CLUE_GEODES);
+			addProgressRows(body, Skill.MINING);
 		});
 		content.add(xpCard);
+		content.add(Box.createVerticalStrut(8));
+
+		content.add(collapsibleCard("Motherlode sack", true, body ->
+		{
+			JLabel sack = addRow(body, "In sack", ACTION_COLOR);
+			JLabel room = addRow(body, "Room left", PROFIT_COLOR);
+			room.setToolTipText("Pay-dirt you can still mine after depositing what you carry.");
+			statRows.add(stats ->
+			{
+				int left = plugin.getMotherlodeRoomLeft();
+				sack.setText(plugin.getMotherlodeSack());
+				room.setText(left < 0 ? "-" : formatCount(left));
+				room.setForeground(left == 0 ? COST_COLOR : PROFIT_COLOR);
+			});
+			JPanel warning = new JPanel(new GridLayout(1, 1));
+			warning.setBackground(CARD_BACKGROUND);
+			warning.setAlignmentX(CENTER_ALIGNMENT);
+			resourceCheck(warning, "Sack full warning", "motherlodeSack", plugin.resourceSettings()::motherlodeSack,
+				"Label and notify when the pay-dirt you carry fills the rest of the sack.");
+			body.add(warning);
+		}));
 		content.add(Box.createVerticalStrut(8));
 
 		JPanel lootCard = collapsibleCard("Mining loot", true, body -> miningLootBody = body);
@@ -651,6 +896,14 @@ class SkillingToolkitPanel extends PluginPanel
 			settings.add(display);
 			resourceControls.add(() -> settings.setVisible(choice.getSelectedIndex() > 0));
 			body.add(settings);
+			JPanel alerts = new JPanel(new GridLayout(0, 1));
+			alerts.setBackground(CARD_BACKGROUND);
+			alerts.setAlignmentX(CENTER_ALIGNMENT);
+			String drop = selectedPanel.skill == Skill.FISHING ? "Clue bottle"
+				: selectedPanel.skill == Skill.MINING ? "Clue geode" : "Bird nest";
+			resourceCheck(alerts, drop + " alert", "gatheringDrops", config::gatheringDrops,
+				"Label and notify when one drops. Shared by fishing, mining and woodcutting.");
+			body.add(alerts);
 		}));
 		content.add(Box.createVerticalStrut(8));
 	}
@@ -804,10 +1057,14 @@ class SkillingToolkitPanel extends PluginPanel
 			return;
 		}
 
-		activityStatsBody.removeAll();
 		List<ProcessedItemStats> items = stats.getActivityStats(skill);
 		boolean thieving = skill == Skill.THIEVING;
 		ProcessedItemStats source = thieving ? stats.getCurrentTheftStats() : null;
+		if (unchanged(activityStatsBody, skill + (source == null ? "" : source.serialize()) + signature(items)))
+		{
+			return;
+		}
+		activityStatsBody.removeAll();
 		if (source == null && items.isEmpty())
 		{
 			JLabel empty = new JLabel(thieving ? "No thefts yet" : skill == Skill.FISHING ? "No catches yet" : "No activity yet", SwingConstants.CENTER);
@@ -843,13 +1100,23 @@ class SkillingToolkitPanel extends PluginPanel
 		JLabel gpPerXp = addRow(activityStatsBody, "GP/XP", current.getProfit() >= 0 ? PROFIT_COLOR : COST_COLOR);
 		gpPerXp.setText(formatGpPerXp(current));
 
+		// Outside thieving the newest item is the one shown above, so the list starts after it.
+		int first = source != null ? 0 : 1;
+		if (source == null && items.size() <= first)
+		{
+			activityStatsBody.revalidate();
+			activityStatsBody.repaint();
+			return;
+		}
 		addDivider(activityStatsBody);
-		JLabel recent = new JLabel(items.isEmpty() ? "No loot recorded" : "Recent items", SwingConstants.CENTER);
+		JLabel recent = new JLabel(items.isEmpty() ? "No loot recorded" : source != null ? "Recent items" : "Earlier items",
+			SwingConstants.CENTER);
 		recent.setForeground(MUTED_TEXT);
 		recent.setBorder(BorderFactory.createEmptyBorder(0, 0, 2, 0));
 		activityStatsBody.add(centeredRow(recent, CARD_BACKGROUND));
-		int limit = Math.min(4, items.size());
-		for (int index = 0; index < limit; index++)
+		// A stall gives many item types; four rows hid most of the loot from that source.
+		int limit = Math.min(source != null ? 10 : first + 5, items.size());
+		for (int index = first; index < limit; index++)
 		{
 			ProcessedItemStats recentItem = items.get(index);
 			JLabel recentValue = addRow(activityStatsBody, plugin.getStatsItemName(recentItem.getItemId()), recentItem.getProfit() >= 0 ? PROFIT_COLOR : COST_COLOR);
@@ -867,8 +1134,12 @@ class SkillingToolkitPanel extends PluginPanel
 			return;
 		}
 
-		miningLootBody.removeAll();
 		List<ProcessedItemStats> items = stats.getActivityStats(Skill.MINING);
+		if (unchanged(miningLootBody, signature(items)))
+		{
+			return;
+		}
+		miningLootBody.removeAll();
 		long totalValue = 0L;
 		for (ProcessedItemStats item : items)
 		{
@@ -899,6 +1170,36 @@ class SkillingToolkitPanel extends PluginPanel
 
 		miningLootBody.revalidate();
 		miningLootBody.repaint();
+	}
+
+	/** Rows are only rebuilt when what they show has changed, so tooltips and icons stay put between ticks. */
+	private boolean unchanged(JPanel body, String signature)
+	{
+		String shown = selectedPeriod + signature;
+		if (shown.equals(body.getClientProperty("shown")) && body.getComponentCount() > 0)
+		{
+			return true;
+		}
+		body.putClientProperty("shown", shown);
+		return false;
+	}
+
+	private String signature(List<ProcessedItemStats> items)
+	{
+		StringBuilder signature = new StringBuilder();
+		for (ProcessedItemStats item : items)
+		{
+			// Item names arrive a moment after the first time an item is seen.
+			signature.append('|').append(item.serialize()).append(plugin.getStatsItemName(item.getItemId()));
+		}
+		return signature.toString();
+	}
+
+	private JLabel[] addNamedRow(JPanel parent, Color valueColor)
+	{
+		JLabel value = addRow(parent, "-", valueColor);
+		JLabel name = (JLabel) ((BorderLayout) value.getParent().getLayout()).getLayoutComponent(BorderLayout.CENTER);
+		return new JLabel[] {name, value};
 	}
 
 	private JPanel miningLootTile(ProcessedItemStats item)

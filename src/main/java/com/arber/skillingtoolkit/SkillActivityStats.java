@@ -7,13 +7,24 @@ import java.util.Map;
 
 final class SkillActivityStats
 {
-	private static final int MAX_TRACKED_ITEMS = 12;
+	private static final int MAX_TRACKED_ITEMS = 30;
 
 	private final Map<String, ProcessedItemStats> items = new HashMap<>();
+	private final int maxItems;
+
+	SkillActivityStats()
+	{
+		this(MAX_TRACKED_ITEMS);
+	}
+
+	SkillActivityStats(int maxItems)
+	{
+		this.maxItems = maxItems;
+	}
 
 	SkillActivityStats copy()
 	{
-		SkillActivityStats copy = new SkillActivityStats();
+		SkillActivityStats copy = new SkillActivityStats(maxItems);
 		for (Map.Entry<String, ProcessedItemStats> entry : items.entrySet())
 		{
 			copy.items.put(entry.getKey(), entry.getValue().copy());
@@ -97,13 +108,13 @@ final class SkillActivityStats
 
 	private void trimOldItems()
 	{
-		if (items.size() <= MAX_TRACKED_ITEMS)
+		if (items.size() <= maxItems)
 		{
 			return;
 		}
 
 		List<ProcessedItemStats> sorted = getItemsByRecent();
-		for (int index = MAX_TRACKED_ITEMS; index < sorted.size(); index++)
+		for (int index = maxItems; index < sorted.size(); index++)
 		{
 			items.remove(activityKey(sorted.get(index).getItemId(), sorted.get(index).getActivityName()));
 		}

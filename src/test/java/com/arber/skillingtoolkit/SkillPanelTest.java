@@ -6,6 +6,7 @@ import java.awt.Graphics2D;
 import java.awt.image.BufferedImage;
 import java.io.File;
 import java.io.IOException;
+import java.util.EnumMap;
 import java.util.Locale;
 import java.util.Map;
 import javax.imageio.ImageIO;
@@ -113,6 +114,12 @@ public class SkillPanelTest
 		}
 
 		@Override
+		Map<Skill, SkillProgress.Snapshot> getSkillProgressSnapshots()
+		{
+			return levels;
+		}
+
+		@Override
 		String getStatsItemName(int itemId)
 		{
 			if (itemId == ItemID.YEW_LOGS)
@@ -122,6 +129,7 @@ public class SkillPanelTest
 			return itemId == 31906 ? "Bronze cannonball" : "Iron cannonball";
 		}
 	};
+	private final Map<Skill, SkillProgress.Snapshot> levels = new EnumMap<>(Skill.class);
 	private SkillingToolkitPanel panel;
 
 	private void select(Skill skill)
@@ -334,6 +342,158 @@ public class SkillPanelTest
 			String expected = QuantityFormatter.quantityToStackSize(72_000L).toLowerCase(Locale.ENGLISH) + " xp/h";
 			assertNotNull(expected, find(panel, JLabel.class, expected));
 		});
+	}
+
+	@Test
+	public void thievingAddsUpEverySource() throws Exception
+	{
+		stats.recordTheft("Cannonball stall", 100, 1_000);
+		stats.recordTheftLoot("Cannonball stall", Map.of(31906, 1L), Map.of(31906, 8L), 0, 1_000);
+		stats.recordTheft("Ore stall", 200, 6_000);
+		stats.recordTheftLoot("Ore stall", Map.of(ItemID.IRON_ORE, 1L), Map.of(ItemID.IRON_ORE, 300L), 0, 6_000);
+		SwingUtilities.invokeAndWait(() -> select(Skill.THIEVING));
+		SwingUtilities.invokeAndWait(() ->
+		{
+			assertNotNull(find(panel, JLabel.class, "Ore stall"));
+			assertNotNull(find(panel, JLabel.class, "200 xp"));
+			assertNotNull(find(panel, JLabel.class, "300 xp"));
+			assertNotNull(find(panel, JLabel.class, "308 gp"));
+		});
+	}
+
+	@Test
+	public void sailingHasItsOwnPanelWithHelpersAndBoatStatus() throws Exception
+	{
+		stats.addXp(Skill.SAILING, 1_250);
+		stats.addCounter(StatCounter.SAILS_TRIMMED, 7);
+		SwingUtilities.invokeAndWait(() -> select(Skill.SAILING));
+		SwingUtilities.invokeAndWait(() ->
+		{
+			for (String helper : new String[] {"Shipwrecks", "Trim sails", "Crystal extractor", "Sea encounters", "Low boat health"})
+			{
+				assertFalse(helper, find(panel, JCheckBox.class, helper).isSelected());
+			}
+			assertNull(find(panel, JCheckBox.class, "Batch counter"));
+			assertNotNull(find(panel, JLabel.class, "Boat health"));
+			assertNotNull(find(panel, JLabel.class, "1,250 xp"));
+			assertNotNull(find(panel, JLabel.class, "Sails trimmed"));
+			assertNotNull(find(panel, JLabel.class, "7"));
+			assertNotNull(find(panel, JLabel.class, "Time to level"));
+		});
+	}
+
+	@Test
+	public void skillResultsShowRatesFromTheirCounters() throws Exception
+	{
+		stats.addCounter(StatCounter.COOKING_COOKED, 45);
+		stats.addCounter(StatCounter.COOKING_BURNT, 5);
+		stats.addCounter(StatCounter.PICKPOCKET_PASSED, 7);
+		stats.addCounter(StatCounter.PICKPOCKET_FAILED, 1);
+		stats.addCounter(StatCounter.AGILITY_LAPS, 12);
+		stats.addCounter(StatCounter.BIRD_NESTS, 4);
+		plugin.agilityLaps().lap("Canifis Rooftop", 310);
+		plugin.agilityLaps().gainedXp(240);
+		plugin.agilityLaps().lap("Canifis Rooftop", 311);
+		SwingUtilities.invokeAndWait(() -> select(Skill.COOKING));
+		SwingUtilities.invokeAndWait(() ->
+		{
+			assertNotNull(find(panel, JLabel.class, "Burn rate"));
+			assertNotNull(find(panel, JLabel.class, "10% (5/50)"));
+			select(Skill.THIEVING);
+		});
+		SwingUtilities.invokeAndWait(() ->
+		{
+			assertNotNull(find(panel, JLabel.class, "88% (7/8)"));
+			select(Skill.AGILITY);
+		});
+		SwingUtilities.invokeAndWait(() ->
+		{
+			assertNotNull(find(panel, JLabel.class, "Canifis Rooftop"));
+			assertNotNull(find(panel, JLabel.class, "311"));
+			assertNotNull(find(panel, JLabel.class, "240 xp"));
+			assertNotNull(find(panel, JLabel.class, "12"));
+			select(Skill.WOODCUTTING);
+		});
+		SwingUtilities.invokeAndWait(() ->
+		{
+			assertNotNull(find(panel, JLabel.class, "Bird nests"));
+			assertNotNull(find(panel, JCheckBox.class, "Bird nest alert"));
+			select(Skill.MINING);
+		});
+		SwingUtilities.invokeAndWait(() ->
+		{
+			assertNotNull(find(panel, JLabel.class, "Clue geodes"));
+			assertNotNull(find(panel, JCheckBox.class, "Clue geode alert"));
+			assertNotNull(find(panel, JLabel.class, "Actions to level"));
+			select(Skill.FARMING);
+		});
+		SwingUtilities.invokeAndWait(() ->
+		{
+			assertNotNull(find(panel, JLabel.class, "XP to level"));
+			assertNotNull(find(panel, JLabel.class, "Herbs per run"));
+		});
+	}
+
+	@Test
+	public void overviewListsTheNextLevelsAndSkillsGetTheirNewCards() throws Exception
+	{
+		SwingUtilities.invokeAndWait(() -> panel = new SkillingToolkitPanel(plugin));
+		SwingUtilities.invokeAndWait(() ->
+		{
+			assertNotNull(find(panel, JLabel.class, "Train a skill for estimates"));
+			levels.put(Skill.MINING, new SkillProgress.Snapshot(1_000, 50_000, 50));
+			levels.put(Skill.FISHING, new SkillProgress.Snapshot(1_150, 50_000, 50));
+			panel.refresh();
+		});
+		SwingUtilities.invokeAndWait(() ->
+		{
+			assertNotNull(find(panel, JLabel.class, "Fishing 10"));
+			assertNotNull(find(panel, JLabel.class, "Mining 10"));
+			assertNull(find(panel, JLabel.class, "Train a skill for estimates"));
+			select(Skill.MINING);
+		});
+		SwingUtilities.invokeAndWait(() ->
+		{
+			assertNotNull(find(panel, JLabel.class, "In sack"));
+			assertNotNull(find(panel, JLabel.class, "Room left"));
+			assertFalse(find(panel, JCheckBox.class, "Sack full warning").isSelected());
+			select(Skill.AGILITY);
+		});
+		SwingUtilities.invokeAndWait(() ->
+		{
+			assertNotNull(find(panel, JLabel.class, "Lap time"));
+			assertNotNull(find(panel, JLabel.class, "Best lap"));
+			select(Skill.FARMING);
+		});
+		SwingUtilities.invokeAndWait(() ->
+		{
+			assertFalse(find(panel, JCheckBox.class, "Herb run notification").isSelected());
+			select(Skill.HUNTER);
+		});
+		SwingUtilities.invokeAndWait(() ->
+		{
+			assertFalse(find(panel, JCheckBox.class, "Ready notification").isSelected());
+			select(Skill.THIEVING);
+		});
+		SwingUtilities.invokeAndWait(() -> assertNotNull(find(panel, JLabel.class, "Pickpockets")));
+	}
+
+	@Test
+	public void aClosedSidebarIsNotRedrawnUntilItIsOpened() throws Exception
+	{
+		SwingUtilities.invokeAndWait(() -> panel = new SkillingToolkitPanel(plugin));
+		SwingUtilities.invokeAndWait(() ->
+		{
+			panel.onDeactivate();
+			levels.put(Skill.FISHING, new SkillProgress.Snapshot(1_150, 50_000, 50));
+			panel.refresh();
+		});
+		SwingUtilities.invokeAndWait(() ->
+		{
+			assertNull(find(panel, JLabel.class, "Fishing 10"));
+			panel.onActivate();
+		});
+		SwingUtilities.invokeAndWait(() -> assertNotNull(find(panel, JLabel.class, "Fishing 10")));
 	}
 
 	private static <T extends Component> T find(Container parent, Class<T> type, String text)

@@ -15,6 +15,7 @@ final class ProductionBatch
 	private static final int VISIBLE_TICKS = 20;
 	private static final int IDLE_AFTER_TICKS = 12;
 	private static final int FINISHED_TICKS = 5;
+	private static final int THREAD_USES = 5;
 	private Map<Integer, Integer> previous = new HashMap<>();
 	private Map<Integer, Integer> current = new HashMap<>();
 	private final Map<Integer, Integer> recipe = new HashMap<>();
@@ -114,6 +115,12 @@ final class ProductionBatch
 			// A burn consumes food but grants no Cooking XP. Only continue an observed recipe.
 			observe(Skill.COOKING);
 		}
+		else if (skill == Skill.SMITHING && failedSmelt())
+		{
+			// Iron ore is lost half the time without a ring of forging; the batch goes on.
+			remaining = current.getOrDefault(material, 0) / recipe.get(material);
+			ticksLeft = remaining == 0 ? FINISHED_TICKS : VISIBLE_TICKS;
+		}
 		else if (skill != null && (--ticksLeft <= 0 || ingredientsChanged()))
 		{
 			hide();
@@ -142,6 +149,22 @@ final class ProductionBatch
 			}
 		}
 		return false;
+	}
+
+	private boolean failedSmelt()
+	{
+		if (recipe.size() != 1 || previous.getOrDefault(material, 0) - current.getOrDefault(material, 0) != recipe.get(material))
+		{
+			return false;
+		}
+		for (Map.Entry<Integer, Integer> entry : current.entrySet())
+		{
+			if (entry.getValue() > previous.getOrDefault(entry.getKey(), 0))
+			{
+				return false;
+			}
+		}
+		return true;
 	}
 
 	private boolean ingredientsChanged()
@@ -184,7 +207,8 @@ final class ProductionBatch
 				continue;
 			}
 			recipe.put(id, used);
-			int actions = available / used;
+			// One thread lasts five items and is only seen leaving on every fifth, so this is its upper bound.
+			int actions = id == ItemID.THREAD ? available * THREAD_USES + THREAD_USES - 1 : available / used;
 			if (actions < remaining || (actions == remaining && id < material))
 			{
 				remaining = actions;

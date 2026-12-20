@@ -191,6 +191,30 @@ public interface SkillingToolkitConfig extends Config
 		return false;
 	}
 
+	@ConfigItem(
+		keyName = "gatheringDrops",
+		name = "Clue and nest alerts",
+		description = "Alert when a clue geode, clue bottle or bird nest drops while mining, fishing or woodcutting.",
+		section = resourceSection,
+		position = 11
+	)
+	default boolean gatheringDrops()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "motherlodeSack",
+		name = "Motherlode sack warning",
+		description = "Warn in the Motherlode Mine when the pay-dirt you carry fills the rest of the sack.",
+		section = resourceSection,
+		position = 12
+	)
+	default boolean motherlodeSack()
+	{
+		return false;
+	}
+
 	@ConfigSection(
 		name = "Skill helpers",
 		description = "Optional inventory, work station and batch overlays.",
@@ -451,6 +475,66 @@ public interface SkillingToolkitConfig extends Config
 	}
 
 	@ConfigItem(
+		keyName = "sailingWrecks",
+		name = "Shipwrecks",
+		description = "While sailing, outline the salvage area of shipwrecks: green when ready, grey when depleted and red when your Sailing level is too low.",
+		section = skillAidSection,
+		position = 21
+	)
+	default boolean sailingWrecks()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "sailingTrim",
+		name = "Trim sails",
+		description = "Highlight your sails while a gust of wind can be trimmed for a speed boost.",
+		section = skillAidSection,
+		position = 22
+	)
+	default boolean sailingTrim()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "sailingExtractor",
+		name = "Crystal extractor",
+		description = "Highlight your crystal extractor and notify you when a crystal mote is ready to harvest.",
+		section = skillAidSection,
+		position = 23
+	)
+	default boolean sailingExtractor()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "sailingEncounters",
+		name = "Sea encounters",
+		description = "Mark and announce castaways, lost shipments, clue caskets, clue turtles, giant clams, mysterious glows and ocean men near your boat.",
+		section = skillAidSection,
+		position = 24
+	)
+	default boolean sailingEncounters()
+	{
+		return false;
+	}
+
+	@ConfigItem(
+		keyName = "sailingBoatHealth",
+		name = "Low boat health",
+		description = "Warn when your boat drops to a quarter of its hitpoints.",
+		section = skillAidSection,
+		position = 25
+	)
+	default boolean sailingBoatHealth()
+	{
+		return false;
+	}
+
+	@ConfigItem(
 		keyName = "markerResetTarget",
 		name = "Reset markers",
 		description = "Choose which saved overlay markers should be reset.",
@@ -583,6 +667,18 @@ public interface SkillingToolkitConfig extends Config
 	}
 
 	@ConfigItem(
+		keyName = "notifyHerbRun",
+		name = "Herb run notification",
+		description = "Send a RuneLite notification when the herb run countdown reaches Ready.",
+		section = farmingSection,
+		position = 9
+	)
+	default boolean notifyHerbRun()
+	{
+		return false;
+	}
+
+	@ConfigItem(
 		keyName = "showBirdhouseSeedIndicator",
 		name = "Birdhouse seed indicator",
 		description = "Show a green check on bird houses after seeds have been added.",
@@ -604,6 +700,18 @@ public interface SkillingToolkitConfig extends Config
 	default boolean showBirdhouseRunCountdown()
 	{
 		return true;
+	}
+
+	@ConfigItem(
+		keyName = "notifyBirdhouseRun",
+		name = "Birdhouse notification",
+		description = "Send a RuneLite notification when the birdhouse countdown reaches Ready.",
+		section = hunterSection,
+		position = 7
+	)
+	default boolean notifyBirdhouseRun()
+	{
+		return false;
 	}
 
 	@ConfigItem(

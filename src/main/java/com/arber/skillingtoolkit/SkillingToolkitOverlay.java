@@ -9,6 +9,7 @@ import java.awt.Graphics2D;
 import java.awt.Polygon;
 import java.awt.Rectangle;
 import java.awt.RenderingHints;
+import java.awt.Shape;
 import java.awt.Stroke;
 import java.awt.geom.RoundRectangle2D;
 import java.awt.image.BufferedImage;
@@ -20,6 +21,7 @@ import java.util.Map;
 import java.util.Set;
 import javax.inject.Inject;
 import net.runelite.api.Client;
+import net.runelite.api.GameObject;
 import net.runelite.api.ItemID;
 import net.runelite.api.Perspective;
 import net.runelite.api.Point;
@@ -93,6 +95,11 @@ class SkillingToolkitOverlay extends Overlay
 		if (!plugin.getResourceMarkers().isEmpty())
 		{
 			renderResources(graphics);
+		}
+
+		if (!plugin.getSailingHighlights().isEmpty())
+		{
+			renderSailing(graphics);
 		}
 
 		if (config.showPatchTimers())
@@ -251,6 +258,81 @@ class SkillingToolkitOverlay extends Overlay
 		finally
 		{
 			layer.dispose();
+		}
+	}
+
+	private void renderSailing(Graphics2D graphics)
+	{
+		Graphics2D layer = (Graphics2D) graphics.create();
+		try
+		{
+			layer.setFont(FontManager.getRunescapeBoldFont());
+			for (SailingHelper.Highlight highlight : plugin.getSailingHighlights())
+			{
+				Shape shape = null;
+				Point text = null;
+				String label = highlight.label;
+				if (highlight.npc != null)
+				{
+					shape = highlight.npc.getConvexHull();
+					text = highlight.npc.getCanvasTextLocation(layer, label, highlight.npc.getLogicalHeight() + 60);
+				}
+				else if (highlight.object != null)
+				{
+					shape = highlight.object instanceof GameObject
+						? ((GameObject) highlight.object).getConvexHull() : highlight.object.getCanvasTilePoly();
+					text = highlight.object.getCanvasTextLocation(layer, label, 160);
+				}
+				else
+				{
+					shape = highlight.area > 0 ? Perspective.getCanvasTileAreaPoly(client, highlight.point, highlight.area) : null;
+					text = label == null ? null
+						: Perspective.getCanvasTextLocation(client, layer, highlight.point, label, highlight.area > 0 ? 60 : 300);
+				}
+				if (shape == null && highlight.area > 0)
+				{
+					renderAreaEdge(layer, highlight);
+				}
+				if (shape != null)
+				{
+					// A salvage area covers most of the screen, so it only gets a faint fill.
+					Color color = highlight.color;
+					Color fill = new Color(color.getRed(), color.getGreen(), color.getBlue(), highlight.area > 0 ? 16 : 42);
+					OverlayUtil.renderPolygon(layer, shape, color, fill, new BasicStroke(1.6f));
+				}
+				if (label != null && text != null)
+				{
+					renderTimerBox(layer, text, label, highlight.color);
+				}
+			}
+		}
+		finally
+		{
+			layer.dispose();
+		}
+	}
+
+	/** Inside a salvage area a corner is behind the camera and the outline cannot be drawn whole. */
+	private void renderAreaEdge(Graphics2D graphics, SailingHelper.Highlight highlight)
+	{
+		int half = highlight.area / 2;
+		graphics.setColor(highlight.color);
+		graphics.setStroke(new BasicStroke(1.2f));
+		for (int x = -half; x <= half; x++)
+		{
+			for (int y = -half; y <= half; y++)
+			{
+				if (Math.abs(x) != half && Math.abs(y) != half)
+				{
+					continue;
+				}
+				Shape tile = Perspective.getCanvasTilePoly(client,
+					highlight.point.plus(x * Perspective.LOCAL_TILE_SIZE, y * Perspective.LOCAL_TILE_SIZE));
+				if (tile != null)
+				{
+					graphics.draw(tile);
+				}
+			}
 		}
 	}
 

@@ -67,6 +67,36 @@ public class SkillHelpersTest
 	}
 
 	@Test
+	public void threadThatLastsFiveItemsDoesNotCutTheEstimate()
+	{
+		tick(null, new Item(ItemID.LEATHER, 10), new Item(ItemID.THREAD, 1));
+		tick(Skill.CRAFTING, new Item(ItemID.LEATHER, 9), new Item(ItemID.LEATHER_GLOVES, 1));
+		assertEquals(4, batch.remaining());
+		assertEquals(ItemID.THREAD, batch.material());
+
+		batch.clear();
+		tick(null, new Item(ItemID.LEATHER, 10), new Item(ItemID.THREAD, 4));
+		tick(Skill.CRAFTING, new Item(ItemID.LEATHER, 9), new Item(ItemID.THREAD, 3), new Item(ItemID.LEATHER_GLOVES, 1));
+		assertEquals(9, batch.remaining());
+		assertEquals(ItemID.LEATHER, batch.material());
+	}
+
+	@Test
+	public void aFailedIronSmeltKeepsTheBatchOnScreen()
+	{
+		tick(null, new Item(ItemID.IRON_ORE, 10));
+		tick(Skill.SMITHING, new Item(ItemID.IRON_ORE, 9), new Item(ItemID.IRON_BAR, 1));
+		assertEquals(9, batch.remaining());
+		tick(null, new Item(ItemID.IRON_ORE, 8), new Item(ItemID.IRON_BAR, 1));
+		assertEquals(Skill.SMITHING, batch.skill());
+		assertEquals(8, batch.remaining());
+		// Dropping the bars is not a smelt.
+		tick(null, new Item(ItemID.IRON_ORE, 8));
+		tick(null, new Item(ItemID.IRON_ORE, 5));
+		assertNull(batch.skill());
+	}
+
+	@Test
 	public void multiBarCraftsFinishWithLeftoverBarsAndClearAfterThreeSeconds()
 	{
 		tick(null, new Item(ItemID.STEEL_BAR, 13));

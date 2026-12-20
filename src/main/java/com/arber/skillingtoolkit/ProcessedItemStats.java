@@ -61,8 +61,9 @@ final class ProcessedItemStats
 
 	String serialize()
 	{
-		String data = itemId + "," + processed + "," + xp + "," + inputCost + "," + outputValue + "," + firstSeenMillis + "," + lastSeenMillis;
-		return activityName.isEmpty() ? data : data + "," + activityName + "," + activeMillis;
+		// Training time is saved for every row, so the rate survives a restart.
+		return itemId + "," + processed + "," + xp + "," + inputCost + "," + outputValue + "," + firstSeenMillis + ","
+			+ lastSeenMillis + "," + activityName + "," + activeMillis;
 	}
 
 	static ProcessedItemStats deserialize(String value)
@@ -96,7 +97,9 @@ final class ProcessedItemStats
 		stats.outputValue = parseLong(parts[4]);
 		stats.firstSeenMillis = parts.length > 5 ? parseLong(parts[5]) : 0L;
 		stats.lastSeenMillis = parts.length > 6 ? parseLong(parts[6]) : stats.firstSeenMillis;
-		stats.activeMillis = parts.length > 8 ? parseLong(parts[8]) : 0L;
+		// Older rows only know when the item was first and last seen.
+		stats.activeMillis = parts.length > 8 ? parseLong(parts[8])
+			: Math.max(0L, stats.lastSeenMillis - stats.firstSeenMillis);
 		return stats;
 	}
 
@@ -153,18 +156,10 @@ final class ProcessedItemStats
 		return outputValue - inputCost;
 	}
 
+	/** Time spent on this row, without breaks over one minute. */
 	long getDurationMillis()
 	{
-		if (itemId == 0)
-		{
-			return activeMillis;
-		}
-		if (firstSeenMillis <= 0L || lastSeenMillis <= firstSeenMillis)
-		{
-			return 0L;
-		}
-
-		return lastSeenMillis - firstSeenMillis;
+		return activeMillis;
 	}
 
 	long getLastSeenMillis()
