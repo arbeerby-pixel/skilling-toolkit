@@ -13,7 +13,10 @@ import javax.imageio.ImageIO;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
+import javax.swing.JComponent;
 import javax.swing.JLabel;
+import javax.swing.JMenuItem;
+import javax.swing.JPopupMenu;
 import javax.swing.LookAndFeel;
 import javax.swing.SwingUtilities;
 import javax.swing.UIManager;
@@ -114,6 +117,12 @@ public class SkillPanelTest
 		}
 
 		@Override
+		void ignoreLoot(String itemName)
+		{
+			ignored = itemName;
+		}
+
+		@Override
 		Map<Skill, SkillProgress.Snapshot> getSkillProgressSnapshots()
 		{
 			return levels;
@@ -130,6 +139,7 @@ public class SkillPanelTest
 		}
 	};
 	private final Map<Skill, SkillProgress.Snapshot> levels = new EnumMap<>(Skill.class);
+	private String ignored;
 	private SkillingToolkitPanel panel;
 
 	private void select(Skill skill)
@@ -341,6 +351,17 @@ public class SkillPanelTest
 			assertNotNull(find(panel, JLabel.class, "24 gp"));
 			String expected = QuantityFormatter.quantityToStackSize(72_000L).toLowerCase(Locale.ENGLISH) + " xp/h";
 			assertNotNull(expected, find(panel, JLabel.class, expected));
+
+			// Right-clicking a stolen item offers to leave it out of loot.
+			JLabel item = find(panel, JLabel.class, "Iron cannonball");
+			assertTrue(item.getInheritsPopupMenu());
+			JPopupMenu menu = ((JComponent) item.getParent()).getComponentPopupMenu();
+			JMenuItem ignore = (JMenuItem) menu.getComponent(0);
+			assertEquals("Ignore Iron cannonball", ignore.getText());
+			ignore.doClick(0);
+			assertEquals("Iron cannonball", ignored);
+			// The totals of the source are not something to ignore.
+			assertNull(((JComponent) find(panel, JLabel.class, stall).getParent()).getComponentPopupMenu());
 		});
 	}
 

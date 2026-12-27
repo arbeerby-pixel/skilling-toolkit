@@ -535,6 +535,18 @@ public interface SkillingToolkitConfig extends Config
 	}
 
 	@ConfigItem(
+		keyName = "sailingWreckAlert",
+		name = "Wreck ran out",
+		description = "Flash the screen red and notify you when a shipwreck you are salvaging runs out. Only wrecks your boat was in reach of while you salvaged are watched.",
+		section = skillAidSection,
+		position = 26
+	)
+	default boolean sailingWreckAlert()
+	{
+		return false;
+	}
+
+	@ConfigItem(
 		keyName = "markerResetTarget",
 		name = "Reset markers",
 		description = "Choose which saved overlay markers should be reset.",
@@ -1072,6 +1084,18 @@ public interface SkillingToolkitConfig extends Config
 	default boolean resetSelectedTracker()
 	{
 		return false;
+	}
+
+	@ConfigItem(
+		keyName = "ignoredLoot",
+		name = "Ignored loot",
+		description = "Item names left out of loot value, profit and item lists, separated by commas. Use * for any text, for example \"* seed\". You can also right-click an item in the Thieving or Mining loot list.",
+		section = trackerSection,
+		position = 8
+	)
+	default String ignoredLoot()
+	{
+		return "";
 	}
 
 	@ConfigItem(

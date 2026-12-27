@@ -21,8 +21,11 @@ import javax.swing.BoxLayout;
 import javax.swing.JButton;
 import javax.swing.JCheckBox;
 import javax.swing.JComboBox;
+import javax.swing.JComponent;
 import javax.swing.JLabel;
+import javax.swing.JMenuItem;
 import javax.swing.JPanel;
+import javax.swing.JPopupMenu;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
 import net.runelite.api.Skill;
@@ -765,6 +768,8 @@ class SkillingToolkitPanel extends PluginPanel
 					"Mark and announce castaways, lost shipments, clue caskets and other encounters.");
 				resourceCheck(options, "Low boat health", "sailingBoatHealth", config::sailingBoatHealth,
 					"Warn when your boat drops to a quarter of its hitpoints.");
+				resourceCheck(options, "Wreck ran out", "sailingWreckAlert", config::sailingWreckAlert,
+					"Flash the screen red when a wreck you are salvaging runs out.");
 				break;
 			case FIREMAKING:
 				resourceCheck(options, "Wintertodt braziers", "wintertodtBraziers", config::wintertodtBraziers,
@@ -1113,6 +1118,10 @@ class SkillingToolkitPanel extends PluginPanel
 			SwingConstants.CENTER);
 		recent.setForeground(MUTED_TEXT);
 		recent.setBorder(BorderFactory.createEmptyBorder(0, 0, 2, 0));
+		if (source != null)
+		{
+			recent.setToolTipText("The ten item types you stole most recently from this source. Right-click one to ignore it.");
+		}
 		activityStatsBody.add(centeredRow(recent, CARD_BACKGROUND));
 		// A stall gives many item types; four rows hid most of the loot from that source.
 		int limit = Math.min(source != null ? 10 : first + 5, items.size());
@@ -1121,6 +1130,10 @@ class SkillingToolkitPanel extends PluginPanel
 			ProcessedItemStats recentItem = items.get(index);
 			JLabel recentValue = addRow(activityStatsBody, plugin.getStatsItemName(recentItem.getItemId()), recentItem.getProfit() >= 0 ? PROFIT_COLOR : COST_COLOR);
 			recentValue.setText(source == null ? formatActivitySummary(recentItem) : formatCount(recentItem.getProcessed()) + " | " + formatGp(recentItem.getOutputValue()));
+			if (source != null)
+			{
+				offerIgnore((JPanel) recentValue.getParent(), recentItem.getItemId());
+			}
 		}
 
 		activityStatsBody.revalidate();
@@ -1163,13 +1176,44 @@ class SkillingToolkitPanel extends PluginPanel
 			grid.setBackground(CARD_BACKGROUND);
 			for (ProcessedItemStats item : items)
 			{
-				grid.add(miningLootTile(item));
+				JPanel tile = miningLootTile(item);
+				offerIgnore(tile, item.getItemId());
+				grid.add(tile);
 			}
 			miningLootBody.add(grid);
 		}
 
 		miningLootBody.revalidate();
 		miningLootBody.repaint();
+	}
+
+	/** Right-click menu that leaves this item out of loot from now on. */
+	private void offerIgnore(JPanel row, int itemId)
+	{
+		String name = plugin.getStatsItemName(itemId);
+		if (itemId <= 0 || name == null || name.isBlank())
+		{
+			return;
+		}
+		JMenuItem ignore = new JMenuItem("Ignore " + name);
+		ignore.setToolTipText("New " + name + " is left out of loot value, profit and this list. Edit the list in Trackers > Ignored loot.");
+		ignore.addActionListener(event -> plugin.ignoreLoot(name));
+		JPopupMenu menu = new JPopupMenu();
+		menu.add(ignore);
+		row.setComponentPopupMenu(menu);
+		inheritPopup(row);
+	}
+
+	private static void inheritPopup(java.awt.Container parent)
+	{
+		for (java.awt.Component child : parent.getComponents())
+		{
+			if (child instanceof JComponent)
+			{
+				((JComponent) child).setInheritsPopupMenu(true);
+				inheritPopup((JComponent) child);
+			}
+		}
 	}
 
 	/** Rows are only rebuilt when what they show has changed, so tooltips and icons stay put between ticks. */

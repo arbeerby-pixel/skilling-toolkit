@@ -112,8 +112,11 @@ public class RunTrackingTest
 	{
 		PendingPlanting herb = new PendingPlanting(FarmingActivityType.HERBS, 1, 3, 10, Map.of());
 		assertEquals(0, herb.plantedSeed(103, Map.of()));
+		assertFalse(herb.ready(11));
 		herb.recordXp(11);
-		assertFalse(herb.ready(12));
+		assertFalse(herb.ready(11));
+		// Counted on the game tick of the XP drop, before compost can go on the patch.
+		assertTrue(herb.ready(12));
 		assertEquals(0, herb.plantedSeed(3, Map.of()));
 		assertEquals(ItemID.TORSTOL_SEED, herb.plantedSeed(103, Map.of()));
 		assertEquals(1, herb.remainingSeeds(ItemID.TORSTOL_SEED));
@@ -127,6 +130,14 @@ public class RunTrackingTest
 		assertEquals(3, hops.remainingSeeds(ItemID.JUTE_SEED));
 		hops.recordInventorySeeds(2);
 		assertEquals(2, hops.remainingSeeds(ItemID.YANILLIAN_SEED));
+
+		// A second click after the seed is in the ground keeps the click that planted it.
+		assertTrue(herb.stillWaitingFor(FarmingActivityType.HERBS, 1, 103));
+		assertFalse(herb.stillWaitingFor(FarmingActivityType.HERBS, 1, 3));
+		assertFalse(herb.stillWaitingFor(FarmingActivityType.HERBS, 2, 103));
+		assertFalse(herb.stillWaitingFor(FarmingActivityType.HOPS, 1, 103));
+		PendingPlanting planted = new PendingPlanting(FarmingActivityType.HERBS, 1, 103, 10, Map.of());
+		assertFalse(planted.stillWaitingFor(FarmingActivityType.HERBS, 1, 104));
 	}
 
 	@Test

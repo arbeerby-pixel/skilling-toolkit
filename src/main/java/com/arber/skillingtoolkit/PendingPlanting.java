@@ -57,8 +57,15 @@ final class PendingPlanting
 
 	boolean ready(int now)
 	{
-		// GameTick increments the counter. Allow one further inventory update after XP.
-		return xpTick >= 0 && now - xpTick >= 2;
+		// The game tick after the XP drop has every inventory update of that tick, so the seed is counted at once.
+		return xpTick >= 0 && now - xpTick >= 1;
+	}
+
+	/** A second click on a patch that already holds the crop must not replace the click that planted it. */
+	boolean stillWaitingFor(FarmingActivityType type, int varbit, int before)
+	{
+		return this.type == type && this.varbit == varbit && this.varbit >= 0
+			&& this.before >= 0 && this.before <= 3 && before > 3;
 	}
 
 	private Map<Integer, Integer> crops()

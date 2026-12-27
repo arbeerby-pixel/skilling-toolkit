@@ -6,6 +6,7 @@ import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -18,6 +19,7 @@ import net.runelite.api.Renderable;
 import net.runelite.api.Skill;
 import net.runelite.api.Tile;
 import net.runelite.api.TileObject;
+import net.runelite.api.WorldEntity;
 import net.runelite.api.WorldView;
 import net.runelite.api.coords.LocalPoint;
 import net.runelite.api.gameval.AnimationID;
@@ -38,7 +40,11 @@ final class SailingHelper
 	private static final int EXTRACTOR_NOTICE = -1;
 	private static final int HEALTH_NOTICE = -2;
 	private static final int WRECK_SCAN_TICKS = 5;
+	/** A wreck counts as yours while the boat is inside its salvage area, with one tile to spare. */
+	private static final int REACH = (SALVAGE_AREA / 2 + 1) * 128;
 	private final Announced announced = new Announced();
+	private final SalvageWatch salvage = new SalvageWatch();
+	private int sailingXp = -1;
 	private List<Highlight> wrecks;
 	private int wreckScanIn;
 	private List<Highlight> highlights = Collections.emptyList();
@@ -62,6 +68,12 @@ final class SailingHelper
 		return aboard && maxHealth > 0 ? health + "/" + maxHealth : "-";
 	}
 
+	/** True while the screen should flash because a wreck you were salvaging ran out. */
+	boolean wreckAlert()
+	{
+		return aboard && salvage.flashing();
+	}
+
 	void clear()
 	{
 		ashore();
@@ -79,6 +91,8 @@ final class SailingHelper
 	{
 		highlights = Collections.emptyList();
 		wrecks = null;
+		salvage.clear();
+		sailingXp = -1;
 		aboard = false;
 		health = -1;
 		maxHealth = -1;
@@ -145,21 +159,35 @@ final class SailingHelper
 				notices.add("Your boat's health is low.");
 			}
 		}
-		if (!config.sailingWrecks())
+		int xp = client.getSkillExperience(Skill.SAILING);
+		boolean gainedXp = sailingXp >= 0 && xp > sailingXp;
+		sailingXp = xp;
+		if (!config.sailingWrecks() && !config.sailingWreckAlert())
 		{
 			wrecks = null;
 		}
 		else
 		{
-			// Wrecks do not move, so the whole sea is not searched on every tick.
-			if (wrecks == null || --wreckScanIn <= 0)
+			// Wrecks do not move, so the whole sea is only searched on every tick while one is being salvaged.
+			if (wrecks == null || --wreckScanIn <= 0 || salvage.watching())
 			{
 				List<Highlight> found = new ArrayList<>();
 				addWrecks(found, sea, client.getBoostedSkillLevel(Skill.SAILING));
 				wrecks = found;
 				wreckScanIn = WRECK_SCAN_TICKS;
 			}
-			result.addAll(wrecks);
+			if (config.sailingWrecks())
+			{
+				result.addAll(wrecks);
+			}
+		}
+		if (!config.sailingWreckAlert())
+		{
+			salvage.clear();
+		}
+		else if (salvage.tick(wrecksInReach(sea, boat, player), gainedXp))
+		{
+			notices.add("A shipwreck you are salvaging has run out.");
 		}
 		if (config.sailingTrim() || config.sailingExtractor())
 		{
@@ -172,6 +200,100 @@ final class SailingHelper
 		announced.tick(present);
 		highlights = result;
 		return notices;
+	}
+
+	/** Usable wrecks whose salvage area the boat is in, keyed by world tile, with whether each still has salvage. */
+	private Map<Long, Boolean> wrecksInReach(WorldView sea, WorldView boat, Player player)
+	{
+		Map<Long, Boolean> reach = new HashMap<>();
+		WorldEntity entity = sea.worldEntities().byIndex(boat.getId());
+		LocalPoint at = entity == null ? null : entity.transformToMainWorld(player.getLocalLocation());
+		if (at == null || wrecks == null)
+		{
+			return reach;
+		}
+		for (Highlight wreck : wrecks)
+		{
+			if (wreck.color != LOCKED && Math.abs(wreck.point.getX() - at.getX()) <= REACH
+				&& Math.abs(wreck.point.getY() - at.getY()) <= REACH)
+			{
+				long x = sea.getBaseX() + wreck.point.getSceneX();
+				long y = sea.getBaseY() + wreck.point.getSceneY();
+				reach.put(x << 32 | y, wreck.color == READY);
+			}
+		}
+		return reach;
+	}
+
+	/**
+	 * Follows only the wrecks the boat was in reach of when salvaging gave Sailing XP, and reports when one of them
+	 * runs out. Other wrecks nearby are never watched, and a wreck is dropped once the boat leaves its area.
+	 */
+	static final class SalvageWatch
+	{
+		static final int FLASH_TICKS = 10;
+		static final int GRACE_TICKS = 5;
+		private final Map<Long, Boolean> ready = new HashMap<>();
+		private final Map<Long, Integer> missing = new HashMap<>();
+		private int flash;
+
+		boolean watching()
+		{
+			return !ready.isEmpty();
+		}
+
+		boolean flashing()
+		{
+			return flash > 0;
+		}
+
+		void clear()
+		{
+			ready.clear();
+			missing.clear();
+			flash = 0;
+		}
+
+		/** Call once per tick. Returns true on the tick a watched wreck runs out. */
+		boolean tick(Map<Long, Boolean> inReach, boolean salvaged)
+		{
+			boolean ranOut = false;
+			if (flash > 0)
+			{
+				flash--;
+			}
+			for (Iterator<Map.Entry<Long, Boolean>> it = ready.entrySet().iterator(); it.hasNext(); )
+			{
+				Map.Entry<Long, Boolean> wreck = it.next();
+				Boolean now = inReach.get(wreck.getKey());
+				if (now == null)
+				{
+					// A scene reload hides a wreck for a tick or two; sailing away drops it.
+					if (missing.merge(wreck.getKey(), 1, Integer::sum) > GRACE_TICKS)
+					{
+						missing.remove(wreck.getKey());
+						it.remove();
+					}
+					continue;
+				}
+				missing.remove(wreck.getKey());
+				ranOut |= wreck.getValue() && !now;
+				wreck.setValue(now);
+			}
+			if (salvaged)
+			{
+				inReach.forEach(ready::putIfAbsent);
+			}
+			if (ready.isEmpty())
+			{
+				flash = 0;
+			}
+			else if (ranOut)
+			{
+				flash = FLASH_TICKS;
+			}
+			return ranOut;
+		}
 	}
 
 	private static void addWrecks(List<Highlight> result, WorldView sea, int level)

@@ -2,6 +2,7 @@ package com.arber.skillingtoolkit;
 
 import java.util.Collections;
 import java.util.EnumMap;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
 import java.util.Set;
@@ -87,6 +88,55 @@ public class SkillExtrasTest
 		assertEquals("-", AgilityLaps.formatLapTime(0));
 		assertEquals("0:44", AgilityLaps.formatLapTime(44_400));
 		assertEquals("1:05", AgilityLaps.formatLapTime(64_600));
+	}
+
+	@Test
+	public void onlyWrecksYouSalvageWarnWhenTheyRunOut()
+	{
+		SailingHelper.SalvageWatch watch = new SailingHelper.SalvageWatch();
+		Map<Long, Boolean> reach = new HashMap<>();
+		reach.put(1L, true);
+		reach.put(2L, true);
+
+		// Sailing past wrecks without salvaging watches nothing.
+		assertFalse(watch.tick(reach, false));
+		reach.put(1L, false);
+		assertFalse(watch.tick(reach, false));
+		assertFalse(watch.watching());
+
+		// Salvaging starts the watch for the wrecks in reach.
+		reach.put(1L, true);
+		assertFalse(watch.tick(reach, true));
+		assertTrue(watch.watching());
+		reach.put(2L, false);
+		assertTrue(watch.tick(reach, false));
+		assertTrue(watch.flashing());
+		assertFalse(watch.tick(reach, false));
+
+		// A wreck outside the salvaged pair never warns.
+		reach.put(3L, true);
+		assertFalse(watch.tick(reach, false));
+		reach.put(3L, false);
+		assertFalse(watch.tick(reach, false));
+
+		// The flash ends by itself, and a refilled wreck warns again.
+		for (int tick = 0; tick < SailingHelper.SalvageWatch.FLASH_TICKS; tick++)
+		{
+			watch.tick(reach, false);
+		}
+		assertFalse(watch.flashing());
+		reach.put(2L, true);
+		assertFalse(watch.tick(reach, false));
+		reach.put(2L, false);
+		assertTrue(watch.tick(reach, false));
+
+		// Sailing away stops the flash and the watch.
+		for (int tick = 0; tick <= SailingHelper.SalvageWatch.GRACE_TICKS; tick++)
+		{
+			watch.tick(new HashMap<>(), false);
+		}
+		assertFalse(watch.flashing());
+		assertFalse(watch.watching());
 	}
 
 	@Test
@@ -231,6 +281,35 @@ public class SkillExtrasTest
 		assertEquals(0, SkillingToolkitPlugin.clueGain(2, 1));
 		// Unknown before, such as right after login.
 		assertEquals(0, SkillingToolkitPlugin.clueGain(-1, 1));
+	}
+
+	@Test
+	public void ignoredLootMatchesWholeNamesAndWildcards()
+	{
+		assertTrue(LootFilter.parse("").isEmpty());
+		assertTrue(LootFilter.parse(null).isEmpty());
+		assertTrue(LootFilter.parse(" , ,\n").isEmpty());
+		assertFalse(LootFilter.NONE.ignores("Coins"));
+
+		LootFilter filter = LootFilter.parse("Iron cannonball, * seed\nuncut (sapphire)");
+		assertTrue(filter.ignores("Iron cannonball"));
+		assertTrue(filter.ignores(" iron CANNONBALL "));
+		// A name is the whole name unless it holds a star.
+		assertFalse(filter.ignores("Iron cannonball mould"));
+		assertFalse(filter.ignores("Bronze cannonball"));
+		assertTrue(filter.ignores("Ranarr seed"));
+		assertFalse(filter.ignores("Seed box"));
+		// Brackets and dots in a name are plain text.
+		assertTrue(filter.ignores("Uncut (sapphire)"));
+		assertFalse(filter.ignores(null));
+
+		assertEquals("Silk", LootFilter.add("", "Silk"));
+		assertEquals("Silk", LootFilter.add(null, "Silk"));
+		assertEquals("Silk, Tea", LootFilter.add("Silk", "Tea"));
+		assertEquals("Silk,\nTea", LootFilter.add("Silk,\nTea", "silk"));
+		assertEquals("* seed", LootFilter.add("* seed", "Ranarr seed"));
+		assertEquals("Silk", LootFilter.add("Silk", " "));
+		assertTrue(LootFilter.parse(LootFilter.add("Silk", "Tea")).ignores("Tea"));
 	}
 
 	@Test

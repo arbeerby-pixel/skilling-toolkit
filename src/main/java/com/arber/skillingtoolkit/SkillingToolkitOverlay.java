@@ -102,6 +102,13 @@ class SkillingToolkitOverlay extends Overlay
 			renderSailing(graphics);
 		}
 
+		// A wreck being salvaged ran out: pulse the whole game view red.
+		if (plugin.isWreckAlert() && (System.currentTimeMillis() / 350L) % 2L == 0L)
+		{
+			graphics.setColor(new Color(255, 40, 30, 80));
+			graphics.fillRect(0, 0, client.getCanvasWidth(), client.getCanvasHeight());
+		}
+
 		if (config.showPatchTimers())
 		{
 			for (PatchTimer timer : plugin.getPatchTimers())

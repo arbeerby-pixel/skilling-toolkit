@@ -43,6 +43,7 @@ Each helper is optional and starts off. Enable it from the relevant skill in the
 - **Trim sails** highlights your sails while a gust can be trimmed, including Fremennik, ghost and pirate sails. **Crystal extractor** highlights the extractor and notifies you once when a mote is ready to harvest.
 - **Sea encounters** marks castaways, lost shipments, clue caskets, clue turtles, giant clams, mysterious glows and the ocean man, with one notification per encounter.
 - **Low boat health** shows a red label and notifies you once when your boat drops to a quarter of its hitpoints.
+- **Wreck ran out** flashes the screen red for a few seconds and notifies you when a shipwreck you are salvaging runs out. Only the wrecks your boat was in reach of while salvaging gave Sailing XP are watched, so other wrecks nearby never trigger it, and sailing away ends the watch.
 - Notifications follow your RuneLite notification settings. Resource highlights for fishing, mining and woodcutting are hidden while you are aboard.
 
 ### Skill results
@@ -70,7 +71,7 @@ Each helper is optional and starts off. Enable it from the relevant skill in the
 - Attas, Iasor, and Kronos timers show their remaining lifetime in hours and minutes.
 - Farming run statistics track herb, allotment, and hops runs with per-run averages.
 - Runs start on a harvest, planting, or confirmed clear and group activity of the same type for 15 minutes after the last action. Use **Start run** or **Keep open** for a longer break, then **End run**. Starting and cancelling without working a patch does not add a run.
-- Seed box planting uses the patch state or the change in box contents, with Farming XP as confirmation. Filling or emptying the seed box is not counted as planting. Open herb sack harvests are estimated from the crop and XP when herbs bypass the inventory, and the estimate waits up to 90 seconds for you to reach the patch.
+- Seed box planting uses the patch state or the change in box contents, with Farming XP as confirmation. The seed is counted on the same game tick as that XP, and the planting click is remembered for one minute while you walk to the patch. Filling or emptying the seed box is not counted as planting. Open herb sack harvests are estimated from the crop and XP when herbs bypass the inventory, and the estimate waits up to 90 seconds for you to reach the patch.
 - **Herb run notification** in the Farming panel notifies you once when the herb run countdown reaches zero. It is off by default.
 - Saved patch state survives RuneLite restarts and can be reset from the plugin settings or sidebar.
 
@@ -85,6 +86,8 @@ Each helper is optional and starts off. Enable it from the relevant skill in the
 ### Thieving
 
 - Current activity groups XP, loot value, costs, profit and GP/XP by stall or pickpocket target. Recent items show names, quantities and values for up to ten item types from that source.
+- **Recent items** lists the ten item types you stole most recently from the current source in the selected period. An item leaves the list when ten newer types have been stolen from that source, or when the period ends.
+- Right-click an item in **Recent items** or in the Mining loot log and choose **Ignore** to leave it out of loot value, profit and item lists from then on. Loot that is already counted stays. Edit the list in **Trackers > Ignored loot**: item names separated by commas, with `*` for any text, for example `* seed`. Farming and birdhouse run statistics are not affected.
 - The XP rate of each item counts only the time you spent on that item. Each period keeps up to 60 Thieving item types and 30 item types for every other skill.
 - **All sources** adds up actions, XP, loot value, costs and profit for every stall and target in the selected period, with a combined XP rate. Both rates exclude gaps longer than one minute. Older item history has no source information and is not assigned to a stall retroactively.
 

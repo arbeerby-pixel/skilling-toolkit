@@ -198,7 +198,8 @@ public class SkillingToolkitPlugin extends Plugin
 	private static final int PATCH_TIMER_INTERACTION_TICK_WINDOW = 12;
 	private static final int FARMING_STATS_INTERACTION_TICK_WINDOW = 150;
 	// Covers a long walk and the seed choice; the patch change still has to confirm the planting.
-	private static final int PENDING_PLANTING_TICKS = 50;
+	// A minute from the click, so a long walk to the patch still ends in a counted seed.
+	private static final int PENDING_PLANTING_TICKS = 100;
 	private static final int ANIMA_PATCH_VARBIT = 7911;
 	private static final int ANIMA_STAGE_COUNT = 9;
 	private static final int ANIMA_STAGE_MINUTES = 640;
@@ -248,13 +249,10 @@ public class SkillingToolkitPlugin extends Plugin
 		ItemID.UNCUT_RUBY,
 		ItemID.UNCUT_DIAMOND);
 	private static final String[] UPDATE_SCROLL_NOTES = {
-		"Sailing panel: shipwrecks, sail trims, encounters, boat health.",
-		"Every skill shows time, XP and actions to your next level.",
-		"The overview lists the skills closest to their next level.",
-		"Agility lap times, cooking burn rate and pickpocket rate.",
-		"Motherlode sack card with an optional sack full warning.",
-		"Optional herb run and birdhouse ready notifications.",
-		"Tracking fixes for herb sacks, seed boxes and birdhouses."
+		"Sailing: optional red flash when a wreck you salvage runs out.",
+		"Ignore loot: right-click an item in Recent items or the loot log.",
+		"Ignored loot can be edited under Trackers in the settings.",
+		"Seed box planting now counts the seed cost reliably."
 	};
 
 	private static final int[] CHAT_TAB_TRACKER_SLOT_COMPONENTS = {
@@ -579,6 +577,7 @@ public class SkillingToolkitPlugin extends Plugin
 	private final CookedFood cookedFood = new CookedFood();
 	private boolean cookingXpSeen;
 	private boolean storageSeenOpen;
+	private volatile LootFilter lootFilter = LootFilter.NONE;
 	private final ReadyNotice herbRunNotice = new ReadyNotice();
 	private final ReadyNotice birdhouseRunNotice = new ReadyNotice();
 	private volatile ResourceHighlights.Marker sackAlert;
@@ -1031,6 +1030,7 @@ public class SkillingToolkitPlugin extends Plugin
 		overlayManager.add(minimapOverlay);
 		overlayManager.add(skillInventoryOverlay);
 		overlayManager.add(herbSackOverlay);
+		lootFilter = LootFilter.parse(config.ignoredLoot());
 		loadCompostPatches();
 		loadNeedsCompostPatches();
 		loadProtectedPatches();
@@ -1182,6 +1182,11 @@ public class SkillingToolkitPlugin extends Plugin
 		if ("rememberImplings".equals(event.getKey()) && !config.rememberImplings())
 		{
 			clearRememberedImplings();
+		}
+
+		if ("ignoredLoot".equals(event.getKey()))
+		{
+			lootFilter = LootFilter.parse(config.ignoredLoot());
 		}
 
 		if ("trackerMode".equals(event.getKey()))
@@ -1899,6 +1904,11 @@ public class SkillingToolkitPlugin extends Plugin
 		return sailing.highlights();
 	}
 
+	boolean isWreckAlert()
+	{
+		return sailing.wreckAlert();
+	}
+
 	/** Boat hitpoints as "current/max", or a dash ashore. */
 	String getBoatHealth()
 	{
@@ -2470,7 +2480,11 @@ public class SkillingToolkitPlugin extends Plugin
 		// Neither the generic GP tracker nor another skill may claim an unconfirmed gain.
 		if (guardedTheft && spentQuantities.isEmpty() && !gainedQuantities.isEmpty())
 		{
-			recordProcessingInventoryChange(gainedQuantities, spentQuantities, true);
+			dropIgnoredLoot(gainedQuantities);
+			if (!gainedQuantities.isEmpty())
+			{
+				recordProcessingInventoryChange(gainedQuantities, spentQuantities, true);
+			}
 			lastInventoryQuantities.clear();
 			lastInventoryQuantities.putAll(currentQuantities);
 			return;
@@ -2506,6 +2520,8 @@ public class SkillingToolkitPlugin extends Plugin
 			neutralizeOpenedBirdNestChanges(gainedQuantities, spentQuantities, this::getItemName);
 		}
 		recordFarmingActivityStats(gainedQuantities, spentQuantities);
+		// Farming and birdhouse runs keep their own counts; ignored items only leave loot value and item lists.
+		dropIgnoredLoot(gainedQuantities);
 		InventoryValueAdjustment chargedItemAdjustment = neutralizeChargedItemChanges(
 			gainedQuantities,
 			spentQuantities,
@@ -2573,10 +2589,14 @@ public class SkillingToolkitPlugin extends Plugin
 		for (Map.Entry<Integer, Long> entry : withdrawn.entrySet())
 		{
 			long quantity = entry.getValue();
+			subtractQuantity(gainedQuantities, entry.getKey(), quantity);
+			if (isIgnoredLoot(entry.getKey()))
+			{
+				continue;
+			}
 			long value = getItemProfitValue(entry.getKey(), quantity);
 			totalValue += value;
 			addMiningLootStats(entry.getKey(), quantity, value, System.currentTimeMillis());
-			subtractQuantity(gainedQuantities, entry.getKey(), quantity);
 		}
 
 		if (totalValue > 0L)
@@ -2670,6 +2690,10 @@ public class SkillingToolkitPlugin extends Plugin
 				return false;
 		}
 
+		if (isIgnoredLoot(itemId))
+		{
+			return true;
+		}
 		long value = getItemProfitValue(itemId, 1L);
 		addMiningLootStats(itemId, 1L, value, System.currentTimeMillis());
 		if (value > 0L)
@@ -2926,6 +2950,26 @@ public class SkillingToolkitPlugin extends Plugin
 	private void cleanupPendingHerbCleanings()
 	{
 		pendingHerbCleanings.removeIf(cleaning -> tickCount - cleaning.tick > PENDING_HERB_CLEANING_TICKS);
+	}
+
+	private void dropIgnoredLoot(Map<Integer, Long> gainedQuantities)
+	{
+		if (!lootFilter.isEmpty())
+		{
+			gainedQuantities.keySet().removeIf(this::isIgnoredLoot);
+		}
+	}
+
+	private boolean isIgnoredLoot(int itemId)
+	{
+		LootFilter filter = lootFilter;
+		return !filter.isEmpty() && filter.ignores(getItemName(itemId));
+	}
+
+	/** Adds an item to the ignored loot setting; what is already counted stays. */
+	void ignoreLoot(String itemName)
+	{
+		setResourceOption("ignoredLoot", LootFilter.add(resourceSettings().ignoredLoot(), itemName));
 	}
 
 	private long getGainedInventoryChangeValue(Map<Integer, Long> gainedQuantities)
@@ -5869,7 +5913,7 @@ public class SkillingToolkitPlugin extends Plugin
 			pendingClearVarbit = before > 3 ? varbit : -1;
 			pendingClearTick = tickCount;
 		}
-		else
+		else if (pendingPlanting == null || !pendingPlanting.stillWaitingFor(type, varbit, before))
 		{
 			pendingPlanting = new PendingPlanting(type, varbit, before, tickCount, seedBoxContents());
 		}
