@@ -62,6 +62,7 @@ Each helper is optional and starts off. Enable it from the relevant skill in the
 - A yellow **~** marks estimated time left on the tree you are chopping or your Motherlode vein. It turns orange near the end. Estimates start with your first observed swing or pay-dirt, so another player's earlier work can shorten them. No active estimate is shown for ordinary single-ore rocks or player-grown trees.
 - **Display options** includes a shared **Full inventory warning** (off by default) for fishing, mining and woodcutting. It appears briefly when the last free slot fills during gathering.
 - **Nearest only**, **Item icons** and **Minimap dots** apply to all three skills. Distance is straight to the resource, not a walking route. If you also use RuneLite's Fishing overlays, disable overlapping visuals in one plugin.
+- **Outline objects** under the Mining and Woodcutting display options outlines the rock, tree or workstation itself instead of the ground under it. Fishing spots keep the tile. It is off by default.
 
 ### Farming
 

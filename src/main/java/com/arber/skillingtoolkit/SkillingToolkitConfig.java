@@ -215,6 +215,18 @@ public interface SkillingToolkitConfig extends Config
 		return false;
 	}
 
+	@ConfigItem(
+		keyName = "resourceOutline",
+		name = "Outline objects",
+		description = "Outline the rock, tree or workstation itself instead of the ground under it. Fishing spots keep the tile.",
+		section = resourceSection,
+		position = 13
+	)
+	default boolean resourceOutline()
+	{
+		return false;
+	}
+
 	@ConfigSection(
 		name = "Skill helpers",
 		description = "Optional inventory, work station and batch overlays.",

@@ -320,6 +320,11 @@ public class SkillExtrasTest
 		assertFalse(SkillingToolkitPlugin.isSeedBoxTransfer(ItemID.OPEN_SEED_BOX, "Check", "Open seed box", false));
 		assertTrue(SkillingToolkitPlugin.isSeedBoxTransfer(ItemID.RANARR_SEED, "Use",
 			"<col=ff9040>Ranarr seed</col><col=ffffff> -> <col=ff9040>Seed box", true));
+		// The click lands on the box, so the box is the clicked item.
+		assertTrue(SkillingToolkitPlugin.isSeedBoxTransfer(ItemID.SEED_BOX, "Use",
+			"<col=ff9040>Ranarr seed</col><col=ffffff> -> <col=ff9040>Seed box", true));
+		assertTrue(SkillingToolkitPlugin.isSeedBoxTransfer(ItemID.OPEN_SEED_BOX, "Use",
+			"<col=ff9040>Snapdragon seed</col><col=ffffff> -> <col=ff9040>Open seed box", true));
 		// The same words on a patch are a planting click.
 		assertFalse(SkillingToolkitPlugin.isSeedBoxTransfer(ItemID.RANARR_SEED, "Use", "Ranarr seed -> Herb patch", true));
 		assertFalse(SkillingToolkitPlugin.isSeedBoxTransfer(ItemID.RANARR_SEED, "Use", "Seed box -> Herb patch", false));

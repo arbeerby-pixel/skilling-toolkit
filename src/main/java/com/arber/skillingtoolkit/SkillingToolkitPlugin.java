@@ -249,10 +249,10 @@ public class SkillingToolkitPlugin extends Plugin
 		ItemID.UNCUT_RUBY,
 		ItemID.UNCUT_DIAMOND);
 	private static final String[] UPDATE_SCROLL_NOTES = {
-		"Sailing: optional red flash when a wreck you salvage runs out.",
-		"Ignore loot: right-click an item in Recent items or the loot log.",
-		"Ignored loot can be edited under Trackers in the settings.",
-		"Seed box planting now counts the seed cost reliably."
+		"Mining and Woodcutting: outline the rock or tree, not the tile.",
+		"Turn it on with Outline objects under Display options.",
+		"Workstation highlights follow the same setting.",
+		"Putting seeds in the seed box no longer counts as planting."
 	};
 
 	private static final int[] CHAT_TAB_TRACKER_SLOT_COMPONENTS = {
@@ -5471,13 +5471,15 @@ public class SkillingToolkitPlugin extends Plugin
 
 	static boolean isSeedBoxTransfer(int itemId, String menuOption, String menuTarget, boolean itemOnItem)
 	{
-		String option = cleanFarmingText(menuOption);
-		if (itemId == ItemID.SEED_BOX || itemId == ItemID.OPEN_SEED_BOX)
+		if (itemOnItem)
 		{
-			return option.equals("fill") || option.equals("empty");
+			// "Ranarr seed -> Seed box": the clicked item is the box itself, or the seed when the box was selected first.
+			return cleanFarmingText(menuTarget).contains("seed box");
 		}
-		// "Ranarr seed -> Seed box"; using the box on a patch is planting and has another menu action.
-		return itemOnItem && cleanFarmingText(menuTarget).contains("seed box");
+		// Using the box on a patch is planting and has another menu action.
+		String option = cleanFarmingText(menuOption);
+		return (itemId == ItemID.SEED_BOX || itemId == ItemID.OPEN_SEED_BOX)
+			&& (option.equals("fill") || option.equals("empty"));
 	}
 
 	static boolean herbSackOptionKeepsHarvest(String option)

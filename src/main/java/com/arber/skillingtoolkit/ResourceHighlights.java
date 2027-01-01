@@ -323,6 +323,7 @@ final class ResourceHighlights
 						boolean broken = object.getId() == ObjectID.WINT_BRAZIER_BROKEN;
 						Marker marker = new Marker(object.getLocalLocation(), broken ? DANGER : ROCK,
 							broken ? ItemID.HAMMER : ItemID.TINDERBOX, 0, object.sizeX(), object.sizeY());
+						marker.object = object;
 						marker.label = broken ? "Broken" : "Unlit";
 						marker.labelHeight = 110;
 						result.add(marker);
@@ -336,8 +337,10 @@ final class ResourceHighlights
 							int distance = origin.distanceTo(point);
 							if (!closest.containsKey(station) || closest.get(station).priority > distance)
 							{
-								closest.put(station, new Marker(point, Workstation.COLOR, station.icon,
-									distance, object.sizeX(), object.sizeY()));
+								Marker marker = new Marker(point, Workstation.COLOR, station.icon,
+									distance, object.sizeX(), object.sizeY());
+								marker.object = object;
+								closest.put(station, marker);
 							}
 						}
 					}
@@ -348,6 +351,7 @@ final class ResourceHighlights
 						{
 							LocalPoint point = object.getLocalLocation();
 							Marker marker = new Marker(point, TREE, type.icon, origin.distanceTo(point), object.sizeX(), object.sizeY());
+							marker.object = object;
 							// Only static trees are cached. Player-grown patches transform and have no Forestry timer.
 							if (treeTimers && treeTypes.containsKey(object.getId()))
 							{
@@ -441,6 +445,7 @@ final class ResourceHighlights
 		{
 			LocalPoint point = rock.getLocalLocation();
 			Marker marker = new Marker(point, ROCK, icon, origin.distanceTo(point));
+			marker.object = rock;
 			if (timed)
 			{
 				timers.observe(WorldPoint.fromScene(view, point.getSceneX(), point.getSceneY(), view.getPlane()),
@@ -471,6 +476,8 @@ final class ResourceHighlights
 		final int icon;
 		final int width;
 		final int height;
+		/** The rock, tree or workstation itself, for the outline style. Fishing spots and ground items have none. */
+		TileObject object;
 		private int priority;
 
 		void prioritize()

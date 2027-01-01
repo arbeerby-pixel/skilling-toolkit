@@ -897,6 +897,8 @@ class SkillingToolkitPanel extends PluginPanel
 			{
 				resourceCheck(display, "Respawn highlight", "resourceReady", config::resourceReady,
 					"Mark timed rocks and trees in green for a moment when they return.");
+				resourceCheck(display, "Outline objects", "resourceOutline", config::resourceOutline,
+					"Outline the rock or tree itself instead of the ground under it.");
 			}
 			settings.add(display);
 			resourceControls.add(() -> settings.setVisible(choice.getSelectedIndex() > 0));

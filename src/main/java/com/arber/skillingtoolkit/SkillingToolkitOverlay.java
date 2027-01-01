@@ -35,6 +35,7 @@ import net.runelite.client.ui.overlay.Overlay;
 import net.runelite.client.ui.overlay.OverlayLayer;
 import net.runelite.client.ui.overlay.OverlayPosition;
 import net.runelite.client.ui.overlay.OverlayUtil;
+import net.runelite.client.ui.overlay.outline.ModelOutlineRenderer;
 
 class SkillingToolkitOverlay extends Overlay
 {
@@ -74,17 +75,20 @@ class SkillingToolkitOverlay extends Overlay
 	private final SkillingToolkitConfig config;
 	private final SkillingToolkitPlugin plugin;
 	private final ItemManager itemManager;
+	private final ModelOutlineRenderer outlines;
 	private BufferedImage compostIcon;
 	private BufferedImage needsCompostIcon;
 	private BufferedImage protectionCheckIcon;
 
 	@Inject
-	private SkillingToolkitOverlay(Client client, SkillingToolkitConfig config, SkillingToolkitPlugin plugin, ItemManager itemManager)
+	private SkillingToolkitOverlay(Client client, SkillingToolkitConfig config, SkillingToolkitPlugin plugin, ItemManager itemManager,
+		ModelOutlineRenderer outlines)
 	{
 		this.client = client;
 		this.config = config;
 		this.plugin = plugin;
 		this.itemManager = itemManager;
+		this.outlines = outlines;
 		setPosition(OverlayPosition.DYNAMIC);
 		setLayer(OverlayLayer.ABOVE_SCENE);
 	}
@@ -207,6 +211,7 @@ class SkillingToolkitOverlay extends Overlay
 	private void renderResources(Graphics2D graphics)
 	{
 		boolean icons = config.resourceIcons();
+		boolean outline = config.resourceOutline();
 		Graphics2D layer = (Graphics2D) graphics.create();
 		try
 		{
@@ -241,7 +246,14 @@ class SkillingToolkitOverlay extends Overlay
 				{
 					continue;
 				}
-				drawHighlight(layer, tile, marker.color);
+				if (outline && marker.object != null)
+				{
+					outlines.drawOutline(marker.object, 2, marker.color, 1);
+				}
+				else
+				{
+					drawHighlight(layer, tile, marker.color);
+				}
 				if (marker.icon == 0)
 				{
 					Point text = Perspective.getCanvasTextLocation(client, layer, marker.point, "Moved", 40);
